@@ -704,7 +704,7 @@ namespace VDF.Core {
 			// on a fresh scan, where the DB is empty).
 			var relinkBySize = new Dictionary<long, List<FileEntry>>();
 			foreach (var e in DatabaseUtils.Database)
-				if (e.OsHash != null) {
+				if (e.OsHash != null && !e.DeletedBySoftware) {
 					if (!relinkBySize.TryGetValue(e.FileSize, out var lst))
 						relinkBySize[e.FileSize] = lst = new List<FileEntry>();
 					lst.Add(e);
@@ -759,6 +759,7 @@ namespace VDF.Core {
 		// fingerprint PROVES the bytes unchanged. Anything unverifiable (either hash missing, file
 		// unreadable, or a pre-OsHash entry not yet backfilled) re-analyzes exactly as before.
 		internal static void RefreshExistingEntry(FileEntry fEntry, FileEntry dbEntry) {
+			dbEntry.DeletedBySoftware = dbEntry.HistoryOnly = false;
 			if (fEntry.FileSize != dbEntry.FileSize) {
 				DatabaseUtils.Database.Remove(dbEntry);
 				DatabaseUtils.Database.Add(fEntry);
@@ -848,6 +849,10 @@ namespace VDF.Core {
 				return true;
 			}
 
+			if (entry.HistoryOnly) {
+				reason = "deletion history only";
+				return true;
+			}
 			if (entry.Flags.Has(EntryFlags.ManuallyExcluded)) {
 				reason = "file has been manually excluded";
 				return true;
@@ -918,7 +923,7 @@ namespace VDF.Core {
 			return false;
 		}
 		bool InvalidEntryForDuplicateCheck(FileEntry entry) =>
-			entry.invalid || entry.mediaInfo == null || entry.Flags.Has(EntryFlags.ThumbnailError) || (!entry.IsImage && entry.grayBytes.Count < Settings.ThumbnailCount);
+			entry.HistoryOnly || entry.invalid || entry.mediaInfo == null || entry.Flags.Has(EntryFlags.ThumbnailError) || (!entry.IsImage && entry.grayBytes.Count < Settings.ThumbnailCount);
 
 		public static Task<bool> LoadDatabase() => Task.Run(DatabaseUtils.LoadDatabase);
 		/// <summary>
@@ -935,13 +940,14 @@ namespace VDF.Core {
 		});
 		public static void SaveDatabase() => DatabaseUtils.SaveDatabase();
 		public static void RemoveFromDatabase(FileEntry dbEntry) => DatabaseUtils.Database.Remove(dbEntry);
+		public static void RecordDeletion(FileEntry key, bool keepForMatching) {
+			if (DatabaseUtils.Database.TryGetValue(key, out var entry)) {
+				entry.DeletedBySoftware = true;
+				entry.HistoryOnly = !keepForMatching;
+			}
+		}
 
-		// A DB entry can outlive its file. We tell an intentional deletion from a temporarily
-		// offline drive by the file's ROOT: drive mounted but file gone = the user deleted it
-		// (a "tombstone" whose fingerprint is kept when RememberDeletedContent is on, so a
-		// re-download is recognized); drive itself absent (USB unplugged, letter reassigned) =
-		// merely offline, must NOT count as deleted. UNC/unrooted paths can't be probed ->
-		// conservative: offline, never a tombstone.
+		// Drive readiness is only a cleanup safeguard, not evidence of deletion.
 		public static bool IsDriveReady(string path) {
 			try {
 				string? root = Path.GetPathRoot(path);
@@ -953,8 +959,10 @@ namespace VDF.Core {
 				return false;
 			}
 		}
-		public static bool PathIsTombstone(string path) => !File.Exists(path) && IsDriveReady(path);
-		public static bool PathIsOffline(string path) => !File.Exists(path) && !IsDriveReady(path);
+		public static bool WasDeletedBySoftware(string path) =>
+			DatabaseUtils.Database.TryGetValue(new FileEntry { _Path = path }, out var entry) && entry.DeletedBySoftware;
+		public static bool PathIsTombstone(string path) => !File.Exists(path) && WasDeletedBySoftware(path);
+		public static bool PathIsOffline(string path) => !File.Exists(path) && !WasDeletedBySoftware(path);
 
 		public static void UpdateFilePathInDatabase(string newPath, FileEntry dbEntry) => DatabaseUtils.UpdateFilePath(newPath, dbEntry);
 #pragma warning disable CS8601 // Possible null reference assignment
@@ -963,7 +971,8 @@ namespace VDF.Core {
 				dbEntry = null;
 				return false;
 			}
-			return DatabaseUtils.Database.TryGetValue(new FileEntry(path), out dbEntry);
+			// A file can disappear after Exists; a lookup key needs no disk metadata.
+			return DatabaseUtils.Database.TryGetValue(new FileEntry { Path = path }, out dbEntry);
 		}
 #pragma warning restore CS8601 // Possible null reference assignment
 		public static void BlackListFileEntry(string filePath) => DatabaseUtils.BlacklistFileEntry(filePath);
@@ -2635,12 +2644,9 @@ namespace VDF.Core {
 		// tombstone (missing file WITH fingerprints, kept when RememberDeletedContent is on so a
 		// re-download is recognized), a ghost can never match anything and can never heal (the
 		// file is gone), so it is pure dead weight iterated by every scan. Offline drives are
-		// excluded, same discipline as PathIsTombstone: their files may still exist.
+		// excluded: their files may still exist.
 		static bool IsGhostEntry(FileEntry e, Dictionary<string, bool> driveReadyCache) {
-			if (e.AudioFingerprint != null) return false;
-			if (e.grayBytes != null)
-				foreach (var v in e.grayBytes.Values)
-					if (v != null) return false;   // at least one usable frame hash -> keep as tombstone
+			if (e.HasComparisonData()) return false;
 			if (File.Exists(e.Path)) return false;
 			string root = Path.GetPathRoot(e.Path) ?? string.Empty;
 			if (!driveReadyCache.TryGetValue(root, out bool ready))

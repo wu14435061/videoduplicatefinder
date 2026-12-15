@@ -57,6 +57,9 @@ namespace VDF.GUI.ViewModels {
 			IsEditingPath = true;
 		}
 		public void CommitPathEdit() {
+			if (pathBeforeEdit != Entry.Path)
+				Entry.DeletedBySoftware = Entry.HistoryOnly = false;
+			RefreshStatus();
 			pathBeforeEdit = null;
 			IsEditingPath = false;
 			this.RaisePropertyChanged(nameof(Path));
@@ -70,6 +73,19 @@ namespace VDF.GUI.ViewModels {
 		}
 
 		public string FileName => System.IO.Path.GetFileName(Entry.Path);
+		public string OsHash => Entry.OsHash ?? string.Empty;
+		// Probe only materialized rows, not the entire library when opening the viewer.
+		bool? missing;
+		bool Missing => missing ??= !File.Exists(Entry.Path);
+		public string EntryType => !Missing ? string.Empty :
+			App.Lang[Entry.HasComparisonData() ? "DatabaseViewer.Tombstone" : "DatabaseViewer.Ghost"];
+		public string DeletionStatus => !Missing ? string.Empty :
+			App.Lang[Entry.DeletedBySoftware ? "DatabaseViewer.SoftwareDeleted" : "DatabaseViewer.Offline"];
+		void RefreshStatus() {
+			missing = null;
+			this.RaisePropertyChanged(nameof(EntryType));
+			this.RaisePropertyChanged(nameof(DeletionStatus));
+		}
 		public string FolderText => Entry.Folder;
 		public string SizeText => Entry.FileSize.BytesToString();
 		public string DateCreatedText => Entry.DateCreated.ToLocalTime().ToString("d", CultureInfo.CurrentCulture);
@@ -110,6 +126,7 @@ namespace VDF.GUI.ViewModels {
 
 		/// <summary>Re-evaluates the computed columns after a bulk operation mutated the entry.</summary>
 		public void RefreshDisplay() {
+			RefreshStatus();
 			this.RaisePropertyChanged(nameof(FlagChips));
 			this.RaisePropertyChanged(nameof(DurationText));
 			this.RaisePropertyChanged(nameof(ResolutionText));

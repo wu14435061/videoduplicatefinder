@@ -321,7 +321,7 @@ namespace VDF.Core.Utils {
 			SaveDatabase();
 		}
 		internal static void BlacklistFileEntry(string filePath) {
-			if (!Database.TryGetValue(new FileEntry(filePath), out FileEntry? actualValue))
+			if (!Database.TryGetValue(new FileEntry { Path = filePath }, out FileEntry? actualValue))
 				return;
 			actualValue.Flags.Set(EntryFlags.ManuallyExcluded);
 		}

@@ -88,6 +88,14 @@ namespace VDF.Core {
 		/// </summary>
 		[MemoryPackOrder(10)]
 		public string? OsHash;
+		// Slot 11 belonged to inline AI embeddings in older databases.
+		[MemoryPackOrder(12)]
+		public bool DeletedBySoftware;
+		[MemoryPackOrder(13)]
+		public bool HistoryOnly;
+
+		public bool HasComparisonData() =>
+			AudioFingerprint != null || grayBytes?.Values.Any(frame => frame != null) == true;
 		// Neural embeddings deliberately do NOT live on FileEntry: at library scale they
 		// would permanently bloat the main database and resident memory even for users who
 		// never enable AI matching. They are cached in the UnionEmbeddingStore sidecar

@@ -2019,7 +2019,7 @@ Non-Windows setup:
 			var actuallyDeleted = new HashSet<DuplicateItemVM>(toDelete.Count, ReferenceEqualityComparer<DuplicateItemVM>.Instance);
 			// With RememberDeletedContent on, a disk-delete that removes an ENTIRE group (no
 			// unchecked survivor) is a content rejection, not a duplicate cleanup: exactly one
-			// entry stays in the database as the tombstone so a re-download of this content is
+			// entry remains eligible for matching so a re-download of this content is
 			// caught. This set records the groups that already kept theirs.
 			var tombstonedGroups = new HashSet<Guid>();
 			long freedBytes = 0;
@@ -2071,6 +2071,7 @@ Non-Windows setup:
 							// Path-only entry for the database lookup; FileEntry(string)
 							// stats the file and throws once it's gone.
 							var fe = new FileEntry { Path = dub.ItemInfo.Path };
+							bool deletedBySoftware = false;
 
 							if (createLinks) {
 								if (!File.Exists(dub.ItemInfo.Path)) {
@@ -2097,11 +2098,11 @@ Non-Windows setup:
 										wasBatchRecycled, File.Exists, File.Delete, FileUtils.MoveToTrash)) {
 									case DiskDeletion.Outcome.Deleted:
 									case DiskDeletion.Outcome.AlreadyRecycled:
+										deletedBySoftware = true;
 										freedBytes += CheckedSizeOf(dub);
 										break;
 									case DiskDeletion.Outcome.MissingEntryOnly:
-										// File was already gone; the entry is still removed from the
-										// list and database, but the user gets told afterwards.
+										// Keep the database record without attributing the loss to VDF.
 										missingOnDisk++;
 										Logger.Instance.Warn($"'{dub.ItemInfo.Path}' no longer exists on disk; removing entry only.");
 										break;
@@ -2110,16 +2111,17 @@ Non-Windows setup:
 
 							if (blackList)
 								ScanEngine.BlackListFileEntry(dub.ItemInfo.Path);
-							else {
+							else if (deletedBySoftware) {
 								// Only a disk-delete rejects content; remove-from-list/link modes leave
 								// the file (or a survivor) in place, so their entries are dropped as before.
 								bool keepAsTombstone = fromDisk &&
 									SettingsFile.Instance.RememberDeletedContent &&
 									(!keepByGroup.TryGetValue(dub.ItemInfo.GroupId, out var survivor) || survivor == null) &&
 									tombstonedGroups.Add(dub.ItemInfo.GroupId);
-								if (!keepAsTombstone)
-									ScanEngine.RemoveFromDatabase(fe);
+								ScanEngine.RecordDeletion(fe, keepAsTombstone);
 							}
+							else if (!fromDisk || createLinks)
+								ScanEngine.RemoveFromDatabase(fe);
 
 							actuallyDeleted.Add(dub);
 						}

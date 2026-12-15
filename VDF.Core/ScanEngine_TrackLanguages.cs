@@ -64,7 +64,7 @@ namespace VDF.Core {
 
 		void BackfillTrackLanguages() =>
 			BackfillTrackLanguages(
-				path => DatabaseUtils.Database.TryGetValue(new FileEntry(path), out var entry) ? entry : null,
+				path => DatabaseUtils.Database.TryGetValue(new FileEntry { Path = path }, out var entry) ? entry : null,
 				path => FFProbeEngine.GetMediaInfo(path, Settings.ExtendedFFToolsLogging),
 				cancelationTokenSource.Token);
 
@@ -76,10 +76,10 @@ namespace VDF.Core {
 		internal int BackfillTrackLanguages(Func<string, FileEntry?> findEntry, Func<string, MediaInfo?> probe, CancellationToken cancellationToken) {
 			var itemsByEntry = new Dictionary<FileEntry, List<DuplicateItem>>();
 			foreach (var item in Duplicates) {
-				if (item.IsImage)
+				if (item.IsImage || !File.Exists(item.Path))
 					continue;
 				var entry = findEntry(item.Path);
-				if (entry == null || !NeedsTrackLanguages(entry.mediaInfo) || !File.Exists(entry.Path))
+				if (entry == null || !NeedsTrackLanguages(entry.mediaInfo))
 					continue;
 				if (!itemsByEntry.TryGetValue(entry, out var items))
 					itemsByEntry[entry] = items = new List<DuplicateItem>();

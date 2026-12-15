@@ -16,19 +16,17 @@
 
 namespace VDF.Core.Tests;
 
-// The drive-presence heuristic is what tells an intentional delete (keep the fingerprint as a
-// tombstone) apart from a temporarily unmounted drive (leave it alone). Getting it wrong would
-// mass-mislabel an unplugged USB as deleted, so pin the three cases down.
+[Collection("DatabaseUtils")]
 public class TombstoneHelpersTests {
 	[Fact]
-	public void MountedDrive_MissingFile_IsTombstone() {
+	public void MountedDrive_MissingFileWithoutDeletionRecord_IsOffline() {
 		if (!OperatingSystem.IsWindows())
 			return; // drive-letter semantics; PR CI runs Windows only
 		// C:\ is always mounted in the test environment; the file underneath does not exist.
 		string missing = @"C:\__vdf_no_such_dir__\__nope__.mp4";
 		Assert.True(ScanEngine.IsDriveReady(missing));
-		Assert.True(ScanEngine.PathIsTombstone(missing));
-		Assert.False(ScanEngine.PathIsOffline(missing));
+		Assert.False(ScanEngine.PathIsTombstone(missing));
+		Assert.True(ScanEngine.PathIsOffline(missing));
 	}
 
 	[Fact]

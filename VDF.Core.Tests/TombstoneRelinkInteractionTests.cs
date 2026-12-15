@@ -39,6 +39,19 @@ public class TombstoneRelinkInteractionTests : IDisposable {
 	}
 
 	[Fact]
+	public void OnlyConfirmedDeletionGetsRedBadge() {
+		var deleted = new FileEntry { Path = Path.Combine(_dir, "deleted.mp4") };
+		var missing = new FileEntry { Path = Path.Combine(_dir, "missing.mp4") };
+		DatabaseUtils.Database.Add(deleted);
+		DatabaseUtils.Database.Add(missing);
+		ScanEngine.RecordDeletion(deleted, keepForMatching: true);
+		Assert.True(ScanEngine.PathIsTombstone(deleted.Path));
+		Assert.False(ScanEngine.PathIsOffline(deleted.Path));
+		Assert.False(ScanEngine.PathIsTombstone(missing.Path));
+		Assert.True(ScanEngine.PathIsOffline(missing.Path));
+	}
+
+	[Fact]
 	public void MovedFile_IsRelinked_NotTombstoned() {
 		// The "old" location: analyzed entry whose file has since been moved away.
 		string oldPath = Path.Combine(_dir, "old-location.mp4");
@@ -57,9 +70,9 @@ public class TombstoneRelinkInteractionTests : IDisposable {
 		dbEntry.grayBytes[0] = new byte[] { 1, 2, 3 };
 		DatabaseUtils.Database.Add(dbEntry);
 
-		// Before the relink, the stale entry reads as a tombstone (file gone, drive mounted).
-		if (OperatingSystem.IsWindows())
-			Assert.True(ScanEngine.PathIsTombstone(oldPath));
+		// A move is not a software deletion, even before relinking.
+		Assert.True(ScanEngine.PathIsOffline(oldPath));
+		Assert.False(ScanEngine.PathIsTombstone(oldPath));
 
 		// BuildFileList encounters the file at its new path and relinks.
 		var engine = new ScanEngine();

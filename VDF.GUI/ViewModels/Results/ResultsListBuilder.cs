@@ -66,11 +66,7 @@ namespace VDF.GUI.ViewModels {
 			Func<DuplicateItemVM, bool> isTombstone;
 			Func<DuplicateItemVM, bool> isOffline;
 			if (request.IsTombstone == null && request.IsOffline == null) {
-				// The plain defaults (DuplicateItemVM.IsTombstone/IsOffline) stat each
-				// missing file twice and query DriveInfo per file — Build runs on the UI
-				// thread on every list change, so a large result set with missing files
-				// turned every rebuild into thousands of filesystem probes.
-				(isTombstone, isOffline) = CreateCachedPathStatus(File.Exists, VDF.Core.ScanEngine.IsDriveReady);
+				(isTombstone, isOffline) = CreateCachedPathStatus(File.Exists, VDF.Core.ScanEngine.WasDeletedBySoftware);
 			}
 			else {
 				isTombstone = request.IsTombstone ?? (d => d.IsTombstone);
@@ -208,29 +204,19 @@ namespace VDF.GUI.ViewModels {
 		}
 
 		/// <summary>
-		/// Tombstone/offline classification with per-build caching: one existence probe
-		/// per path and one drive-readiness probe per volume root, shared by both
-		/// predicates. Same classification as <see cref="VDF.Core.ScanEngine.PathIsTombstone"/>
-		/// / PathIsOffline, minus the redundant filesystem hits.
+		/// Cache by path: files on the same drive can have different deletion histories.
 		/// </summary>
 		internal static (Func<DuplicateItemVM, bool> IsTombstone, Func<DuplicateItemVM, bool> IsOffline) CreateCachedPathStatus(
-			Func<string, bool> fileExists, Func<string, bool> driveReady) {
-			var existsCache = new Dictionary<string, bool>(StringComparer.Ordinal);
-			var readyCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-			bool Exists(string path) {
-				if (!existsCache.TryGetValue(path, out bool v))
-					existsCache[path] = v = fileExists(path);
-				return v;
+			Func<string, bool> fileExists, Func<string, bool> wasDeleted) {
+			var cache = new Dictionary<string, (bool Deleted, bool Offline)>(StringComparer.Ordinal);
+			(bool Deleted, bool Offline) Status(string path) {
+				if (!cache.TryGetValue(path, out var status)) {
+					status = fileExists(path) ? (false, false) : wasDeleted(path) ? (true, false) : (false, true);
+					cache[path] = status;
+				}
+				return status;
 			}
-			bool Ready(string path) {
-				string root = Path.GetPathRoot(path) ?? string.Empty;
-				if (!readyCache.TryGetValue(root, out bool v))
-					readyCache[root] = v = driveReady(path);
-				return v;
-			}
-			return (
-				d => !Exists(d.ItemInfo.Path) && Ready(d.ItemInfo.Path),
-				d => !Exists(d.ItemInfo.Path) && !Ready(d.ItemInfo.Path));
+			return (d => Status(d.ItemInfo.Path).Deleted, d => Status(d.ItemInfo.Path).Offline);
 		}
 
 		/// <summary>

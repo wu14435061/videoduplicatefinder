@@ -210,7 +210,10 @@ public class TrackLanguageTests {
 			var probedPaths = new List<string>();
 
 			int count = engine.BackfillTrackLanguages(
-				path => entries.GetValueOrDefault(path),
+				path => {
+					Assert.NotEqual(gone.Path, path);
+					return entries.GetValueOrDefault(path);
+				},
 				path => {
 					lock (probedPaths) probedPaths.Add(path);
 					return path == failing.Path ? null : Read(MkvJson);

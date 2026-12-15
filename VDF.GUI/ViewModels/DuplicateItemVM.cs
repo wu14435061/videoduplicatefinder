@@ -142,10 +142,7 @@ namespace VDF.GUI.ViewModels {
 			}
 		}
 
-		// A row whose file is gone. Tombstone = intentionally deleted (drive mounted): its
-		// fingerprint is still in the database, which is how this "already deleted" content got
-		// matched again. Offline = drive unmounted (unplugged USB / reassigned letter): shown but
-		// never a deletion target. Computed live, so a rescan or a replugged drive re-evaluates.
+		// Only confirmed software deletions get the red badge. Other missing files are offline.
 		[JsonIgnore]
 		public bool IsTombstone => ItemInfo != null && VDF.Core.ScanEngine.PathIsTombstone(ItemInfo.Path);
 		[JsonIgnore]
