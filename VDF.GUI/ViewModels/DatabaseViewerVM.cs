@@ -326,8 +326,17 @@ namespace VDF.GUI.ViewModels {
 
 		List<DatabaseEntryVM> Selected() => SelectionProvider?.Invoke().ToList() ?? new List<DatabaseEntryVM>();
 
-		public void Save() {
-			DbWrapper.Entries = new HashSet<FileEntry>(allEntries.Select(e => e.Entry));
+		public bool Save() {
+			// Path edits can change a key while the editor is open. Never silently
+			// discard one of two rows when rebuilding the path-keyed database.
+			var entries = new HashSet<FileEntry>();
+			foreach (var row in allEntries) {
+				if (!entries.Add(row.Entry)) {
+					_ = MessageBoxService.Show(string.Format(App.Lang["DatabaseViewer.DuplicatePath"], row.Path));
+					return false;
+				}
+			}
+			DbWrapper.Entries = entries;
 			File.WriteAllBytes(TempDatabaseFile, JsonSerializer.SerializeToUtf8Bytes(DbWrapper, VDF.Core.Utils.CoreJsonContext.Default.DatabaseWrapper));
 			ScanEngine.ImportDataBaseFromJson(TempDatabaseFile, serializerOptions);
 			ScanEngine.SaveDatabase();
@@ -337,6 +346,7 @@ namespace VDF.GUI.ViewModels {
 			catch (Exception e) {
 				Logger.Instance.Warn($"Failed to delete temporarily database file '{TempDatabaseFile}', because of {e}");
 			}
+			return true;
 		}
 
 		public ReactiveCommand<Unit, Unit> DeleteSelectedEntries => ReactiveCommand.Create(() => {

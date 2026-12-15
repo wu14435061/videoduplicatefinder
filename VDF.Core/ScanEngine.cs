@@ -698,7 +698,7 @@ namespace VDF.Core {
 			int oldFileCount = DatabaseUtils.Database.Count;
 
 			// Index existing analysed entries by size so a path-miss below can be checked for being a
-			// MOVE (same content fingerprint, old path now gone) and relinked — reusing its analysis
+			// same-folder rename (same content fingerprint, old path gone) and relinked — reusing its analysis
 			// instead of re-decoding. Only OsHash-bearing entries are relink targets; keyed by size so
 			// we compute the new file's oshash only when a same-size analysed entry exists (zero reads
 			// on a fresh scan, where the DB is empty).
@@ -735,8 +735,7 @@ namespace VDF.Core {
 						continue;
 					}
 					if (!DatabaseUtils.Database.TryGetValue(fEntry, out var dbEntry)) {
-						// Path not in the DB: either a genuinely new file or one moved/renamed from a
-						// path that's now gone. Relink the latter so its analysis survives the move.
+						// Only reuse a same-folder rename. Cross-folder matches need independent records.
 						if (TryRelinkMovedFile(fEntry, relinkBySize))
 							relinkedCount++;
 						else
@@ -780,7 +779,7 @@ namespace VDF.Core {
 			}
 		}
 
-		// Returns true if fEntry is a moved/renamed version of an existing analysed entry — same size
+		// Only a rename within the same directory can reuse an existing entry — same size
 		// and content fingerprint (oshash), and that entry's recorded path no longer exists — in which
 		// case the existing entry is re-keyed to the new path, preserving grayBytes/mediaInfo/PHashes so
 		// GatherInfos skips re-decoding it. Ambiguous matches (0 or >1 missing candidates with the same
@@ -792,7 +791,8 @@ namespace VDF.Core {
 			// a copy, not a move — leave it and treat the new path as a new file.)
 			List<FileEntry>? missing = null;
 			foreach (var c in sameSize)
-				if (!File.Exists(c.Path))
+				if (!c.DeletedBySoftware && string.Equals(c.Folder, fEntry.Folder,
+					CoreUtils.IsWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) && !File.Exists(c.Path))
 					(missing ??= new List<FileEntry>()).Add(c);
 			if (missing == null)
 				return false;
@@ -826,7 +826,7 @@ namespace VDF.Core {
 
 		// Check if entry should be excluded from the scan for any reason
 		// Returns true if the entry is invalid (should be excluded)
-		internal bool InvalidEntry(FileEntry entry, out bool reportProgress, out string? reason) {
+		internal bool InvalidEntry(FileEntry entry, out bool reportProgress, out string? reason, bool allowMissing = false) {
 			reportProgress = true;
 			reason = null;
 
@@ -861,7 +861,7 @@ namespace VDF.Core {
 				reason = "file is marked as too dark";
 				return true;
 			}
-			if (!Settings.IncludeMissingFiles && !File.Exists(entry.Path)) {
+			if (!allowMissing && !Settings.IncludeMissingFiles && !File.Exists(entry.Path)) {
 				reason = "file does not exist";
 				return true;
 			}
@@ -1064,7 +1064,7 @@ namespace VDF.Core {
 						}
 
 						// Cache a cheap content fingerprint so a future scan can detect this file was
-						// MOVED (same OsHash, old path gone) and relink it without re-decoding. Runs once
+						// renamed in place or duplicated across folders. Runs once
 						// per entry — computed here for new files and backfilled for pre-OsHash entries,
 						// then persisted. Best-effort: a missing/locked file leaves it null.
 						// Only fingerprint files inside the include list, so "scan against entire database"
@@ -2019,6 +2019,7 @@ namespace VDF.Core {
 				Logger.Instance.Warn($"pHash comparison: {missingPHashFiles.Count} file(s) had missing pHash data and were skipped in pHash comparisons. Delete the database (or rescan with 'Always retry failed sampling') to recompute.");
 			Duplicates = new HashSet<DuplicateItem>(duplicateDict.Values);
 			SplitDaisyChainGroups();
+			AddCrossFolderHashMatches();
 
 			// #842 combined mode: report what each algorithm contributed. The counts are
 			// per flagged item (one item of each newly-found pair carries the flags).
@@ -2043,6 +2044,55 @@ namespace VDF.Core {
 				entry.compareEmbeddingValid = null;
 			}
 			matchingRequiredSampleMatches = null;
+		}
+
+		// Hash matches do not require decoded frames. Run after visual clustering so its
+		// similarity checks cannot split these pairs or access missing frame snapshots.
+		void AddCrossFolderHashMatches() {
+			var paths = CoreUtils.IsWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+			var rows = Duplicates.ToDictionary(d => d.Path, paths);
+			var groups = Duplicates.GroupBy(d => d.GroupId).ToDictionary(g => g.Key, g => g.ToList());
+
+			DuplicateItem Row(FileEntry entry) {
+				if (rows.TryGetValue(entry.Path, out var row))
+					return row;
+				row = new DuplicateItem(entry, 0, Guid.NewGuid(), DuplicateFlags.None);
+				rows.Add(entry.Path, row);
+				groups.Add(row.GroupId, new List<DuplicateItem> { row });
+				Duplicates.Add(row);
+				return row;
+			}
+
+			foreach (var bucket in DatabaseUtils.Database
+				.Where(e => !e.HistoryOnly && !string.IsNullOrWhiteSpace(e.OsHash))
+				.GroupBy(e => e.OsHash!, StringComparer.OrdinalIgnoreCase)) {
+				if (cancelationTokenSource.IsCancellationRequested) return;
+				if (bucket.Count() < 2) continue;
+				// Keep the normal scan filters. A missing original may still be shown
+				// alongside a live copy, without enabling offline visual comparisons.
+				var candidates = bucket.Where(e => !InvalidEntry(e, out _, out _, allowMissing: true))
+					.Select(e => (Entry: e, Exists: File.Exists(e.Path))).OrderByDescending(x => x.Exists).ToList();
+				for (int i = 0; i < candidates.Count && candidates[i].Exists; i++) {
+					if (cancelationTokenSource.IsCancellationRequested) return;
+					var a = candidates[i].Entry;
+					for (int j = i + 1; j < candidates.Count; j++) {
+						var b = candidates[j].Entry;
+						if (paths.Equals(a.Folder, b.Folder) || !PassesFolderMatchGate(a, b)) continue;
+						if (rows.TryGetValue(a.Path, out var first) && rows.TryGetValue(b.Path, out var second)
+							&& first.GroupId == second.GroupId) continue;
+						if (Settings.ExcludeHardLinks && candidates[j].Exists && HardLinkUtils.AreSameFile(a.Path, b.Path)) continue;
+						var left = Row(a);
+						var right = Row(b);
+						// Merge result rows only. Database identity remains the full path.
+						var target = groups[left.GroupId];
+						var source = groups[right.GroupId];
+						if (target.Count < source.Count) (target, source) = (source, target);
+						groups.Remove(source[0].GroupId);
+						foreach (var member in source) member.GroupId = target[0].GroupId;
+						target.AddRange(source);
+					}
+				}
+			}
 		}
 
 

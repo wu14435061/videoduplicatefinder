@@ -50,7 +50,7 @@ namespace VDF.GUI.Views {
 		}
 
 		void DatabaseViewer_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
-			=> VM.Save();
+			=> e.Cancel = !VM.Save();
 
 		void InitializeComponent() => AvaloniaXamlLoader.Load(this);
 

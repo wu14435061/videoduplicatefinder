@@ -2,6 +2,7 @@
 	"DatabaseViewer.Ghost": "[Ghost]",
 	"DatabaseViewer.Tombstone": "[Tombstone]",
 	"DatabaseViewer.Status": "Status",
+	"DatabaseViewer.DuplicatePath": "Changes not saved. Two entries have the same path. Edit one before closing: {0}",
 	"DatabaseViewer.SoftwareDeleted": "Software deleted",
 	"DatabaseViewer.Offline": "Offline",
 	"App.Title": "Video Duplicate Finder - Cross-platform",

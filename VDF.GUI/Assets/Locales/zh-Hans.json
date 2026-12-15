@@ -2,6 +2,7 @@
 	"DatabaseViewer.Ghost": "【幽灵】",
 	"DatabaseViewer.Tombstone": "【墓碑】",
 	"DatabaseViewer.Status": "状态",
+	"DatabaseViewer.DuplicatePath": "有两条记录使用了相同的文件路径，未保存。请修改其中一条的路径后再关闭：{0}",
 	"DatabaseViewer.SoftwareDeleted": "软件删除",
 	"DatabaseViewer.Offline": "离线",
 	"App.Title": "Video Duplicate Finder - 跨平台",

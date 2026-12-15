@@ -19,9 +19,7 @@ using VDF.Core.Utils;
 namespace VDF.Core.Tests;
 
 /// <summary>
-/// A MOVED file must be relinked to its existing analysis, never mistaken for deleted
-/// content: after the relink the entry's path is the new location, so it can no longer
-/// read as a tombstone ("already deleted") even with RememberDeletedContent on.
+/// Same-folder renames can reuse analysis. Cross-folder matches keep both paths.
 /// </summary>
 [Collection("DatabaseUtils")] // DatabaseUtils is static — serialize with other classes touching it
 public class TombstoneRelinkInteractionTests : IDisposable {
@@ -52,7 +50,7 @@ public class TombstoneRelinkInteractionTests : IDisposable {
 	}
 
 	[Fact]
-	public void MovedFile_IsRelinked_NotTombstoned() {
+	public void SameFolderRename_IsRelinked_NotTombstoned() {
 		// The "old" location: analyzed entry whose file has since been moved away.
 		string oldPath = Path.Combine(_dir, "old-location.mp4");
 		string newPath = Path.Combine(_dir, "new-location.mp4");
@@ -88,5 +86,44 @@ public class TombstoneRelinkInteractionTests : IDisposable {
 		Assert.False(ScanEngine.PathIsOffline(dbEntry.Path));
 		// And no stale entry remains at the old path that could grow a badge.
 		Assert.DoesNotContain(DatabaseUtils.Database, e => e.Path == oldPath);
+	}
+
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void CrossFolderHashMatch_KeepsBothPathsThroughEditorRoundTrip(bool originalExists) {
+		string folder = Directory.CreateDirectory(Path.Combine(_dir, "other")).FullName;
+		string original = Path.Combine(_dir, "video.mp4");
+		string copy = Path.Combine(folder, "video.mp4");
+		File.WriteAllBytes(original, new byte[200_000]);
+		File.Copy(original, copy);
+		var old = new FileEntry(original) { OsHash = OsHashUtils.TryCompute(original) };
+		var current = new FileEntry(copy) { OsHash = OsHashUtils.TryCompute(copy) };
+		Assert.NotNull(old.OsHash);
+		Assert.Equal(old.OsHash, current.OsHash);
+		if (!originalExists) File.Delete(original);
+		DatabaseUtils.Database.Add(old);
+		var engine = new ScanEngine();
+		engine.Settings.IncludeList.Add(_dir);
+		engine.Settings.IncludeList.Add(folder);
+		Assert.False(engine.TryRelinkMovedFile(current, new() { [old.FileSize] = new() { old } }));
+		Assert.True(DatabaseUtils.Database.Add(current));
+		Assert.Equal(original, old.Path);
+
+		// The editor exports/imports JSON and rebuilds the path-keyed set on save.
+		string json = Path.Combine(_dir, "editor.json");
+		Assert.True(ScanEngine.ExportDataBaseToJson(json, new()));
+		Assert.True(ScanEngine.ImportDataBaseFromJson(json, new()));
+		Assert.Equal(2, DatabaseUtils.Database.Count);
+		Assert.Contains(old, DatabaseUtils.Database);
+		Assert.Contains(current, DatabaseUtils.Database);
+
+		// Neither entry has frame data, so only OsHash can produce this group.
+		engine.ElapsedTimer.Start();
+		engine.ScanForDuplicates();
+		Assert.Equal(2, engine.Duplicates.Count);
+		Assert.Single(engine.Duplicates.Select(d => d.GroupId).Distinct());
+		Assert.Contains(engine.Duplicates, d => d.Path == original);
+		Assert.Contains(engine.Duplicates, d => d.Path == copy);
 	}
 }
