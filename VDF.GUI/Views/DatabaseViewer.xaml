@@ -213,7 +213,12 @@
             </MenuFlyout>
           </Button.Flyout>
         </Button>
-        <TextBox MinWidth="200" Margin="10,0,0,0" FontSize="12"
+        <ComboBox MinWidth="120" Margin="10,0,0,0" FontSize="12"
+                  ItemsSource="{Binding SearchFields}"
+                  SelectedItem="{Binding SelectedSearchField, Mode=TwoWay}"
+                  DisplayMemberBinding="{Binding Label}"
+                  AutomationProperties.Name="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.SearchFieldLabel]}" />
+        <TextBox MinWidth="200" Margin="6,0,0,0" FontSize="12"
                  Text="{Binding SearchText}"
                  PlaceholderText="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.Search]}" />
       </WrapPanel>

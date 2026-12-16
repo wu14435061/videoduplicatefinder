@@ -67,6 +67,23 @@ namespace VDF.GUI.Tests {
 		}
 
 		[Fact]
+		public void Search_StatusMatchesDisplayedAndInternalStatusValues() {
+			var offline = Entry(@"D:\missing-video.mp4");
+			var tombstone = Entry(@"D:\missing-tombstone.mp4");
+			tombstone.AudioFingerprint = Array.Empty<uint>();
+
+			Assert.True(DatabaseEditorRules.Matches(offline, new DbFilterState {
+				Search = "Offline", SearchField = DbSearchField.Status
+			}));
+			Assert.True(DatabaseEditorRules.Matches(tombstone, new DbFilterState {
+				Search = "Tombstone", SearchField = DbSearchField.Status
+			}));
+			Assert.True(DatabaseEditorRules.Matches(offline, new DbFilterState {
+				Search = "Ghost", SearchField = DbSearchField.Status
+			}));
+		}
+
+		[Fact]
 		public void Sort_SizeLargestFirst_PathTiebreak() {
 			var entries = new List<FileEntry> {
 				Entry(@"D:\b.mp4", size: 100),

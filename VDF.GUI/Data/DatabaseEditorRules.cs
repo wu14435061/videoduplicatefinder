@@ -16,14 +16,21 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using VDF.Core;
+using VDF.Core.Utils;
 
 namespace VDF.GUI.Data {
 
 	enum DbTypeFilter { All, Videos, Images }
 
 	enum DbSortMode { Path, Size, Created, Duration, Bitrate }
+
+	enum DbSearchField {
+		All, Path, Folder, FileName, Size, DateCreated, DateModified,
+		Duration, Resolution, Codec, Bitrate, OsHash, Flags, Status
+	}
 
 	/// <summary>Combined filter state of the database editor; all parts AND together.</summary>
 	sealed record DbFilterState {
@@ -33,6 +40,7 @@ namespace VDF.GUI.Data {
 		/// <summary>Single-flag filter from the Flags menu or a clicked row chip.</summary>
 		public EntryFlags? Flag { get; init; }
 		public string Search { get; init; } = string.Empty;
+		public DbSearchField SearchField { get; init; } = DbSearchField.All;
 	}
 
 	/// <summary>
@@ -70,8 +78,52 @@ namespace VDF.GUI.Data {
 			if (filter.ErrorsOnly && !entry.Flags.Any(ErrorMask)) return false;
 			if (filter.Flag is { } flag && !entry.Flags.Any(flag)) return false;
 			if (filter.Search.Length > 0 &&
-				!entry.Path.Contains(filter.Search, StringComparison.OrdinalIgnoreCase)) return false;
+				!GetSearchText(entry, filter.SearchField).Contains(filter.Search, StringComparison.OrdinalIgnoreCase)) return false;
 			return true;
+		}
+
+		/// <summary>Returns the searchable value for a database column. All intentionally
+		/// includes both visible columns and stored metadata that is useful to locate.</summary>
+		internal static string GetSearchText(FileEntry entry, DbSearchField field) {
+			var stream = GetVideoStream(entry) ?? entry.mediaInfo?.Streams?.FirstOrDefault();
+			string duration = GetDuration(entry).ToString("c");
+			string resolution = stream == null ? string.Empty : $"{stream.Width}x{stream.Height}";
+			string codec = string.Join(' ', entry.mediaInfo?.Streams?.SelectMany(s => new[] {
+				s.Index, s.CodecName, s.CodecLongName, s.CodecType, s.PixelFormat,
+				s.SampleRate.ToString(CultureInfo.InvariantCulture), s.ChannelLayout,
+				s.BitRate.ToString(CultureInfo.InvariantCulture), s.FrameRate.ToString(CultureInfo.InvariantCulture),
+				s.Channels.ToString(CultureInfo.InvariantCulture), s.HdrFormat, s.Language
+			}).Where(s => !string.IsNullOrWhiteSpace(s)) ?? Enumerable.Empty<string>());
+			string bitrate = GetBitRate(entry).ToString(CultureInfo.InvariantCulture);
+			string flags = entry.Flags.ToString();
+			bool missing = !File.Exists(entry.Path);
+			string status = string.Join(' ',
+				missing ? (entry.HasComparisonData() ? "Tombstone Ghost" : "Ghost Offline") : string.Empty,
+				missing ? (entry.DeletedBySoftware ? "SoftwareDeleted" : "Offline") : string.Empty,
+				entry.DeletedBySoftware ? "DeletedBySoftware" : string.Empty,
+				entry.HistoryOnly ? "HistoryOnly" : string.Empty,
+				entry.HasComparisonData() ? "HasComparisonData" : string.Empty,
+				missing ? VDF.GUI.App.Lang[entry.HasComparisonData() ? "DatabaseViewer.Tombstone" : "DatabaseViewer.Ghost"] : string.Empty,
+				missing ? VDF.GUI.App.Lang[entry.DeletedBySoftware ? "DatabaseViewer.SoftwareDeleted" : "DatabaseViewer.Offline"] : string.Empty);
+			return field switch {
+				DbSearchField.Path => entry.Path,
+				DbSearchField.Folder => entry.Folder,
+				DbSearchField.FileName => System.IO.Path.GetFileName(entry.Path),
+				DbSearchField.Size => $"{entry.FileSize} {entry.FileSize.BytesToString()}",
+				DbSearchField.DateCreated => entry.DateCreated.ToString("O", CultureInfo.InvariantCulture),
+				DbSearchField.DateModified => entry.DateModified.ToString("O", CultureInfo.InvariantCulture),
+				DbSearchField.Duration => duration,
+				DbSearchField.Resolution => resolution,
+				DbSearchField.Codec => codec,
+				DbSearchField.Bitrate => $"{bitrate} {stream?.BitRate.ToString(CultureInfo.InvariantCulture)}",
+				DbSearchField.OsHash => entry.OsHash ?? string.Empty,
+				DbSearchField.Flags => flags,
+				DbSearchField.Status => status,
+				_ => string.Join(' ', entry.Path, entry.Folder, System.IO.Path.GetFileName(entry.Path),
+					entry.FileSize, entry.FileSize.BytesToString(), entry.DateCreated.ToString("O", CultureInfo.InvariantCulture),
+					entry.DateModified.ToString("O", CultureInfo.InvariantCulture), duration, resolution, codec, bitrate,
+					stream?.BitRate.ToString(CultureInfo.InvariantCulture), entry.OsHash, flags, status)
+			};
 		}
 
 		/// <summary>

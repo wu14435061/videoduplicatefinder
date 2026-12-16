@@ -30,6 +30,7 @@ namespace VDF.GUI.ViewModels {
 
 	/// <summary>One flag badge on a database row; clicking it filters by that flag.</summary>
 	internal sealed record DbFlagChip(EntryFlags Flag, string Label, string Kind);
+	internal sealed record DbSearchFieldOption(DbSearchField Value, string Label);
 
 	/// <summary>One database entry row: path is editable via an explicit edit mode (✎/F2),
 	/// everything else is display-only; media columns come from the stored MediaInfo.</summary>
@@ -295,6 +296,19 @@ namespace VDF.GUI.ViewModels {
 		}
 
 		string _SearchText = string.Empty;
+		DbSearchField _SearchField = DbSearchField.All;
+		public IReadOnlyList<DbSearchFieldOption> SearchFields { get; } = Enum.GetValues<DbSearchField>()
+			.Select(f => new DbSearchFieldOption(f, App.Lang[$"DatabaseViewer.SearchField.{f}"]))
+			.ToArray();
+		public DbSearchFieldOption SelectedSearchField {
+			get => SearchFields.First(f => f.Value == _SearchField);
+			set {
+				if (value == null || value.Value == _SearchField) return;
+				_SearchField = value.Value;
+				this.RaisePropertyChanged(nameof(SelectedSearchField));
+				ApplyFilter();
+			}
+		}
 		public string SearchText {
 			get => _SearchText;
 			set {
@@ -311,6 +325,7 @@ namespace VDF.GUI.ViewModels {
 				ErrorsOnly = errorsOnly,
 				Flag = flagFilter,
 				Search = SearchText ?? string.Empty,
+				SearchField = _SearchField,
 			};
 			var view = allEntries.Where(e => DatabaseEditorRules.Matches(e.Entry, filter)).ToList();
 			var comparison = DatabaseEditorRules.BuildComparison(sortMode, sortFlagFirst);
