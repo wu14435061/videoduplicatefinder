@@ -29,6 +29,8 @@ namespace VDF.Core {
 		public bool IgnoreReparsePoints;
 		public bool ExcludeHardLinks;
 		public bool GeneratePreviewThumbnails;
+		/// <summary>Generate persistent archive thumbnails for all newly scanned videos.</summary>
+		public bool GenerateLibraryThumbnails;
 		public bool UseNativeFfmpegBinding;
 		public bool IncludeSubDirectories = true;
 		public bool IncludeImages = true;
@@ -86,6 +88,9 @@ namespace VDF.Core {
 		public int ThumbnailCount = 1;
 		/// <summary>Maximum width in pixels for display thumbnails (0 = original resolution).</summary>
 		public int ThumbnailMaxWidth = 100;
+		public int LibraryThumbnailCount = 3;
+		public int LibraryThumbnailWidth = 256;
+		public int LibraryThumbnailQuality = 75;
 		public int MaxDegreeOfParallelism = 1;
 		/// <summary>
 		/// Per-drive concurrency cap for slow drives (spindle HDDs, network shares, drives that

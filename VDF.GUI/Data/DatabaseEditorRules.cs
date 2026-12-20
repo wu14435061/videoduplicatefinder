@@ -25,7 +25,7 @@ namespace VDF.GUI.Data {
 
 	enum DbTypeFilter { All, Videos, Images }
 
-	enum DbSortMode { Path, Size, Created, Duration, Bitrate }
+	enum DbSortMode { Path, FileName, Directory, Size, Created, Modified, Duration, Bitrate }
 
 	enum DbSearchField {
 		All, Path, Folder, FileName, Size, DateCreated, DateModified,
@@ -37,6 +37,7 @@ namespace VDF.GUI.Data {
 		public DbTypeFilter Type { get; init; } = DbTypeFilter.All;
 		/// <summary>One-click "anything broken?" filter (any of the error flags).</summary>
 		public bool ErrorsOnly { get; init; }
+		public bool MissingThumbnailsOnly { get; init; }
 		/// <summary>Single-flag filter from the Flags menu or a clicked row chip.</summary>
 		public EntryFlags? Flag { get; init; }
 		public string Search { get; init; } = string.Empty;
@@ -71,16 +72,32 @@ namespace VDF.GUI.Data {
 			_ => "neutral",
 		};
 
-		internal static bool Matches(FileEntry entry, DbFilterState filter) {
+		internal static bool Matches(FileEntry entry, DbFilterState filter, MediaThumbnailArchive? thumbnailArchive = null) {
 			bool isImage = entry.Flags.Any(EntryFlags.IsImage);
 			if (filter.Type == DbTypeFilter.Videos && isImage) return false;
 			if (filter.Type == DbTypeFilter.Images && !isImage) return false;
 			if (filter.ErrorsOnly && !entry.Flags.Any(ErrorMask)) return false;
 			if (filter.Flag is { } flag && !entry.Flags.Any(flag)) return false;
+			if (filter.MissingThumbnailsOnly && !IsThumbnailMissing(entry, thumbnailArchive)) return false;
 			if (filter.Search.Length > 0 &&
 				!GetSearchText(entry, filter.SearchField).Contains(filter.Search, StringComparison.OrdinalIgnoreCase)) return false;
 			return true;
 		}
+
+		internal static bool IsMetadataMissing(FileEntry entry) =>
+			entry.mediaInfo == null || entry.Flags.Any(EntryFlags.MetadataError);
+
+		internal static bool IsThumbnailMissing(FileEntry entry, MediaThumbnailArchive? thumbnailArchive = null) {
+			if (entry.Flags.Any(EntryFlags.IsImage) || entry.HistoryOnly)
+				return false;
+			var settings = SettingsFile.Instance;
+			thumbnailArchive ??= MediaThumbnailArchive.Open(CoreUtils.ResolveDatabaseFolder(settings.CustomDatabaseFolder));
+			return !thumbnailArchive.Contains(entry, settings.LibraryThumbnailCount,
+				settings.LibraryThumbnailWidth, settings.LibraryThumbnailQuality);
+		}
+
+		internal static int CountMissingThumbnails(IEnumerable<FileEntry> entries, MediaThumbnailArchive thumbnailArchive) =>
+			entries.Count(entry => IsThumbnailMissing(entry, thumbnailArchive));
 
 		/// <summary>Returns the searchable value for a database column. All intentionally
 		/// includes both visible columns and stored metadata that is useful to locate.</summary>
@@ -97,7 +114,15 @@ namespace VDF.GUI.Data {
 			string bitrate = GetBitRate(entry).ToString(CultureInfo.InvariantCulture);
 			string flags = entry.Flags.ToString();
 			bool missing = !File.Exists(entry.Path);
+			string archiveStatus = string.Empty;
+			if (field is DbSearchField.All or DbSearchField.Status) {
+				if (IsThumbnailMissing(entry))
+					archiveStatus = VDF.GUI.App.Lang["DatabaseViewer.ThumbnailMissing"];
+			}
 			string status = string.Join(' ',
+				missing ? string.Empty : VDF.GUI.App.Lang["DatabaseViewer.Online"],
+				!entry.HasComparisonData() || entry.mediaInfo == null ? VDF.GUI.App.Lang["DatabaseViewer.AnalysisMissing"] : string.Empty,
+				archiveStatus,
 				missing ? (entry.HasComparisonData() ? "Tombstone Ghost" : "Ghost Offline") : string.Empty,
 				missing ? (entry.DeletedBySoftware ? "SoftwareDeleted" : "Offline") : string.Empty,
 				entry.DeletedBySoftware ? "DeletedBySoftware" : string.Empty,
@@ -133,8 +158,11 @@ namespace VDF.GUI.Data {
 		/// </summary>
 		internal static Comparison<FileEntry> BuildComparison(DbSortMode mode, EntryFlags? flagFirst) {
 			Comparison<FileEntry> baseComparison = mode switch {
+				DbSortMode.FileName => (a, b) => string.Compare(System.IO.Path.GetFileName(a.Path), System.IO.Path.GetFileName(b.Path), StringComparison.OrdinalIgnoreCase),
+				DbSortMode.Directory => (a, b) => string.Compare(a.Folder, b.Folder, StringComparison.OrdinalIgnoreCase),
 				DbSortMode.Size => (a, b) => b.FileSize.CompareTo(a.FileSize),
 				DbSortMode.Created => (a, b) => b.DateCreated.CompareTo(a.DateCreated),
+				DbSortMode.Modified => (a, b) => b.DateModified.CompareTo(a.DateModified),
 				DbSortMode.Duration => (a, b) => GetDuration(b).CompareTo(GetDuration(a)),
 				DbSortMode.Bitrate => (a, b) => GetBitRate(b).CompareTo(GetBitRate(a)),
 				_ => (a, b) => string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase),

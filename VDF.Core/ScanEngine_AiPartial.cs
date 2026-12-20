@@ -74,26 +74,40 @@ namespace VDF.Core {
 				Logger.Instance.Info($"AI partial detection: keyframe cache loaded ({store.Count:N0} record(s)).");
 			InitProgress(videos.Count, T("Scan.Stage.AiDenseSampling"));
 			var dense = new DenseEmbeddingStore.DenseRecord?[videos.Count];
-			int extracted = 0, cached = 0, failed = 0, skippedFailed = 0;
-			using (var embedder = new OnnxEmbedder(AiComponents.ModelPath)) {
+			int extracted = 0, cached = 0, failed = 0, skippedFailed = 0, missingCached = 0;
+			using (var embedder = databaseOnlyComparison ? null : new OnnxEmbedder(AiComponents.ModelPath)) {
 				object embedLock = new();
 				// Sampling keyframes for a large library runs for hours, and the sidecar used
 				// to be written only after the very last file - so a crash, or the kill that
 				// ends a run the user believes is hung, threw ALL of it away and the next scan
 				// started from zero (#865). Checkpoint on the database's own interval instead.
 				var storeCheckpoint = new PeriodicCheckpoint(TimeSpan.FromMinutes(Settings.DatabaseCheckpointIntervalMinutes));
-				void TryCheckpointStore() =>
+				void TryCheckpointStore() {
+					if (databaseOnlyComparison)
+						return;
 					storeCheckpoint.TryRun(() => {
 						// No pruning mid-phase: records are still being added, and the keep-set
 						// is only meaningful for the final save.
 						store.Save(keepOnly: null);
 						Logger.Instance.Info($"AI partial detection: keyframe cache checkpointed ({store.Count:N0} record(s)).");
 					});
+				}
 				void ProcessVideo(int i) {
 					if (!pauseTokenSource.TryWaitWhilePaused(cancelationTokenSource.Token))
 						return;
 					FileEntry entry = videos[i];
 					try {
+						if (databaseOnlyComparison) {
+							if (store.TryGet(entry.Path, entry.FileSize, entry.DateModified.Ticks, out var databaseRecord) &&
+								!databaseRecord.IsFailure) {
+								dense[i] = databaseRecord;
+								Interlocked.Increment(ref cached);
+							}
+							else
+								Interlocked.Increment(ref missingCached);
+							return;
+						}
+
 						var info = new FileInfo(entry.Path);
 						if (!info.Exists)
 							return;
@@ -131,7 +145,7 @@ namespace VDF.Core {
 							// decode; ffmpeg simply blocks on its full stdout pipe meanwhile.
 							try {
 								lock (embedLock)
-									vectors = embedder.EmbedBatchQuantized(batch);
+									vectors = embedder!.EmbedBatchQuantized(batch);
 							}
 							catch {
 								embedderFailed = true;
@@ -237,15 +251,20 @@ namespace VDF.Core {
 			// Keep-set = the whole database, NOT this scan's eligible videos: pruning to the
 			// eligible set wiped other libraries' records on every alternating scan, and even
 			// evicted videos the earlier passes had just grouped.
-			// Its own stage: writing a multi-gigabyte sidecar is minutes of silence that
-			// otherwise sat behind the sampling phase's completed counters (#865).
-			InitProgress(1, T("Scan.Stage.AiPersist"));
-			store.Save(AllDatabasePaths());
-			IncrementProgress(string.Empty);
+			if (!databaseOnlyComparison) {
+				// Its own stage: writing a multi-gigabyte sidecar is minutes of silence that
+				// otherwise sat behind the sampling phase's completed counters (#865).
+				InitProgress(1, T("Scan.Stage.AiPersist"));
+				store.Save(AllDatabasePaths());
+				IncrementProgress(string.Empty);
+			}
 			if (cancelationTokenSource.IsCancellationRequested)
 				return;
 			LastDenseSamplingCounts = (extracted, cached, failed, skippedFailed);
-			Logger.Instance.Info($"AI partial detection: dense embeddings ready for {videos.Count - failed - skippedFailed} video(s) ({cached} cached, {extracted} computed, {failed} failed, {skippedFailed} skipped after failing on an earlier scan).");
+			if (databaseOnlyComparison)
+				Logger.Instance.Info($"AI partial database comparison: used {cached:N0} cached file(s); {missingCached:N0} file(s) lacked matching cached embeddings and were skipped without reading source media.");
+			else
+				Logger.Instance.Info($"AI partial detection: dense embeddings ready for {videos.Count - failed - skippedFailed} video(s) ({cached} cached, {extracted} computed, {failed} failed, {skippedFailed} skipped after failing on an earlier scan).");
 
 			// ── Phase B: offset-consistent matching ─────────────────────────────
 			float hitThreshold = Settings.AiPartialHitPercent / 100f;

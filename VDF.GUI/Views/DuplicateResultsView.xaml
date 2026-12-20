@@ -939,6 +939,32 @@
                         HorizontalAlignment="Center"
                         Text="AI" />
                   </Border>
+                  <Border
+                      Classes="simchip"
+                      Padding="5,0"
+                      CornerRadius="3"
+                      VerticalAlignment="Center"
+                      IsVisible="{Binding Item.ItemInfo.IsOsHashCandidate}"
+                      ToolTip.Tip="File size and sampled OsHash match; full-file byte verification was not performed.">
+                    <TextBlock
+                        FontSize="10"
+                        FontWeight="Bold"
+                        HorizontalAlignment="Center"
+                        Text="OsHash" />
+                  </Border>
+                  <Border
+                      Classes="simchip"
+                      Padding="5,0"
+                      CornerRadius="3"
+                      VerticalAlignment="Center"
+                      IsVisible="{Binding Item.ItemInfo.HasInsufficientAnalysisData}"
+                      ToolTip.Tip="Stored media metadata or visual/audio fingerprints are missing; this result uses OsHash only.">
+                    <TextBlock
+                        FontSize="10"
+                        FontWeight="Bold"
+                        HorizontalAlignment="Center"
+                        Text="Analysis incomplete" />
+                  </Border>
                   <Border IsVisible="{Binding IsBest}"
                           Background="{DynamicResource VdfGoodSoftBrush}"
                           BorderBrush="{DynamicResource VdfGoodBorderBrush}" BorderThickness="1"

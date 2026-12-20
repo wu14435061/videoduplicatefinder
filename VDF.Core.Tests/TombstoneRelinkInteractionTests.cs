@@ -28,11 +28,15 @@ public class TombstoneRelinkInteractionTests : IDisposable {
 	public TombstoneRelinkInteractionTests() {
 		_dir = Path.Combine(Path.GetTempPath(), $"vdf-relink-ts-{Guid.NewGuid():N}");
 		Directory.CreateDirectory(_dir);
+		DatabaseUtils.CustomDatabaseFolder = _dir;
+		DatabaseUtils.InvalidateDatabaseFolder();
 		DatabaseUtils.Database.Clear();
 	}
 
 	public void Dispose() {
 		DatabaseUtils.Database.Clear();
+		DatabaseUtils.CustomDatabaseFolder = null;
+		DatabaseUtils.InvalidateDatabaseFolder();
 		try { Directory.Delete(_dir, recursive: true); } catch { }
 	}
 
@@ -125,5 +129,124 @@ public class TombstoneRelinkInteractionTests : IDisposable {
 		Assert.Single(engine.Duplicates.Select(d => d.GroupId).Distinct());
 		Assert.Contains(engine.Duplicates, d => d.Path == original);
 		Assert.Contains(engine.Duplicates, d => d.Path == copy);
+		Assert.All(engine.Duplicates, d => Assert.True(d.IsOsHashCandidate));
+	}
+
+	[Fact]
+	public void CrossFolderHashMatch_GroupsTwoOfflineEntries() {
+		string firstFolder = Path.Combine(_dir, "archive-a");
+		string secondFolder = Path.Combine(_dir, "archive-b");
+		Directory.CreateDirectory(firstFolder);
+		Directory.CreateDirectory(secondFolder);
+		const string osHash = "0000000000000042";
+		var first = new FileEntry {
+			_Path = Path.Combine(firstFolder, "video.mp4"),
+			Folder = firstFolder,
+			FileSize = 200_000,
+			OsHash = osHash,
+		};
+		var second = new FileEntry {
+			_Path = Path.Combine(secondFolder, "video.mp4"),
+			Folder = secondFolder,
+			FileSize = 200_000,
+			OsHash = osHash,
+		};
+		DatabaseUtils.Database.Add(first);
+		DatabaseUtils.Database.Add(second);
+
+		var engine = new ScanEngine();
+		engine.Settings.ScanAgainstEntireDatabase = true;
+		engine.ElapsedTimer.Start();
+		engine.ScanForDuplicates();
+
+		Assert.Equal(2, engine.Duplicates.Count);
+		Assert.Single(engine.Duplicates.Select(d => d.GroupId).Distinct());
+		Assert.Contains(engine.Duplicates, d => d.Path == first.Path);
+		Assert.Contains(engine.Duplicates, d => d.Path == second.Path);
+		Assert.All(engine.Duplicates, d => Assert.True(d.IsOsHashCandidate));
+		Assert.All(engine.Duplicates, d => Assert.True(d.HasInsufficientAnalysisData));
+	}
+
+	[Fact]
+	public async Task DatabaseOnlyCompare_LoadsAndMatchesOfflineRecords() {
+		string firstFolder = Path.Combine(_dir, "offline-a");
+		string secondFolder = Path.Combine(_dir, "offline-b");
+		Directory.CreateDirectory(firstFolder);
+		Directory.CreateDirectory(secondFolder);
+		const string osHash = "0000000000000042";
+		DatabaseUtils.Database.Add(new FileEntry {
+			_Path = Path.Combine(firstFolder, "video.mp4"),
+			Folder = firstFolder,
+			FileSize = 200_000,
+			OsHash = osHash,
+		});
+		DatabaseUtils.Database.Add(new FileEntry {
+			_Path = Path.Combine(secondFolder, "video.mp4"),
+			Folder = secondFolder,
+			FileSize = 200_000,
+			OsHash = osHash,
+		});
+		for (int i = 0; i < 2; i++) {
+			string folder = Path.Combine(_dir, $"ai-cache-{i}");
+			Directory.CreateDirectory(folder);
+			DatabaseUtils.Database.Add(new FileEntry {
+				_Path = Path.Combine(folder, $"partial-{i}.mp4"),
+				Folder = folder,
+				FileSize = 300_000,
+				mediaInfo = new MediaInfo {
+					Duration = TimeSpan.FromSeconds(10),
+					Streams = Array.Empty<MediaInfo.StreamInfo>(),
+				},
+			});
+		}
+		DatabaseUtils.SaveDatabase();
+		DatabaseUtils.Database.Clear();
+
+		var engine = new ScanEngine();
+		engine.Settings.CustomDatabaseFolder = _dir;
+		engine.Settings.EnablePartialClipDetection = false;
+		engine.Settings.EnableAiPartialDetection = true;
+		var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var aborted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		engine.ScanDone += (_, _) => completed.TrySetResult();
+		engine.ScanAborted += (_, _) => aborted.TrySetResult();
+
+		engine.StartCompare();
+		Task finished = await Task.WhenAny(completed.Task, aborted.Task, Task.Delay(TimeSpan.FromSeconds(30)));
+
+		Assert.Same(completed.Task, finished);
+		Assert.Equal(4, DatabaseUtils.Database.Count);
+		Assert.Equal(2, engine.Duplicates.Count);
+		Assert.Single(engine.Duplicates.Select(d => d.GroupId).Distinct());
+		Assert.All(engine.Duplicates, d => Assert.True(d.IsOsHashCandidate));
+		Assert.All(engine.Duplicates, d => Assert.True(d.HasInsufficientAnalysisData));
+	}
+
+	[Fact]
+	public void CrossFolderHashMatch_DoesNotGroupDifferentFileSizes() {
+		string firstFolder = Path.Combine(_dir, "size-a");
+		string secondFolder = Path.Combine(_dir, "size-b");
+		Directory.CreateDirectory(firstFolder);
+		Directory.CreateDirectory(secondFolder);
+		const string osHash = "0000000000000042";
+		DatabaseUtils.Database.Add(new FileEntry {
+			_Path = Path.Combine(firstFolder, "video.mp4"),
+			Folder = firstFolder,
+			FileSize = 200_000,
+			OsHash = osHash,
+		});
+		DatabaseUtils.Database.Add(new FileEntry {
+			_Path = Path.Combine(secondFolder, "video.mp4"),
+			Folder = secondFolder,
+			FileSize = 200_001,
+			OsHash = osHash,
+		});
+
+		var engine = new ScanEngine();
+		engine.Settings.ScanAgainstEntireDatabase = true;
+		engine.ElapsedTimer.Start();
+		engine.ScanForDuplicates();
+
+		Assert.Empty(engine.Duplicates);
 	}
 }

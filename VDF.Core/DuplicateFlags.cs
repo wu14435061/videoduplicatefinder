@@ -26,5 +26,7 @@ namespace VDF.Core {
 		// group with the same flag, which carries no information.
 		GrayscaleMatched = 8,
 		PHashMatched = 16,
+		OsHashCandidate = 32, // Size + sampled head/tail fingerprint match; not a full-file verification
+		AnalysisDataInsufficient = 64,
 	};
 }

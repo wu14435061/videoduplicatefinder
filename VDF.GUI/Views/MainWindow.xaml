@@ -202,7 +202,7 @@
                                     ToolTip.Tip="{Binding Source={x:Static local:App.Lang}, Path=[MainWindow.Tooltip.PruneGhostEntries]}" />
                                 <MenuItem
                                     Command="{Binding EditDataBaseCommand}"
-                                    Header="{Binding Source={x:Static local:App.Lang}, Path=[Dialog.EditEllipsis]}" />
+                                    Header="{Binding Source={x:Static local:App.Lang}, Path=[MainWindow.Database.MediaLibrary]}" />
                                 <MenuItem
                                     Command="{Binding RelocateDatabaseFilesCommand}"
                                     Header="{Binding Source={x:Static local:App.Lang}, Path=[MainWindow.Database.RelocateFiles]}" />

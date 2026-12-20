@@ -83,6 +83,18 @@ Available packages per platform:
 
 # Desktop GUI
 
+### Media Library and persistent thumbnails
+
+The database viewer is the **Media Library**: it reads indexed records independently of the current scan results and presents them in a paged list or thumbnail grid (200 records per page). Thumbnail loading is on demand for the displayed page.
+
+Persistent archive thumbnails are optional in **Settings → Results & Database**. When enabled, VDF extracts up to three JPEG frames per scanned video (256 px wide, quality 75 by default) after media analysis. This is a separate FFmpeg decode pass and can add scan time and disk reads. Offline files without an archived thumbnail are skipped and shown as missing; enabling the option on a later scan can fill in thumbnails when the drive is available.
+
+The archive is stored beside `ScannedFiles.db` in `thumbnails\thumbs.pack` and `thumbnails\thumbs.idx`; back up or migrate the database folder together with this directory. Entries with matching file size and the existing OsHash fingerprint can share thumbnail data. This is a high-confidence candidate only, not a byte-for-byte content verification.
+
+In addition, each scan persists the visual comparison samples as **full-resolution JPEG frames** at the configured sampling positions. These frames use the same archive files with a separate key (`w=0`) and are independent of the display-thumbnail settings. This lets a later scan of another disk compare against the previously indexed videos without decoding the original disk again, provided the database folder and `thumbnails` directory are retained. The full-size frame archive can be considerably larger than the lightweight grayscale/pHash data in `ScannedFiles.db`.
+
+When the results page or thumbnail comparer needs one of these sampled frames, it now reads the full-resolution archive first. Only when the archive entry is absent, incomplete, corrupt, or uses a different sampling count does VDF fall back to extracting the frame from the source video. Temporary offset frames moved with the comparer controls still come from the source video because they are not fixed sampling positions.
+
 ### Requirements
 
 FFmpeg and FFprobe are required. On first launch VDF attempts to download them automatically (Windows and Linux, x64 and ARM64; on macOS install them with Homebrew: `brew install ffmpeg`).
@@ -156,6 +168,17 @@ chmod +x vdf-cli
 ```bash
 vdf-cli scan-and-compare --include /path/to/media
 ```
+
+#### Build or compare the database as separate steps
+```bash
+vdf-cli scan --include /path/to/media
+vdf-cli compare
+```
+
+`scan` indexes the selected folders and saves analysis to the database without running
+the full duplicate matcher. `compare` rebuilds groups from stored fingerprints and
+cached AI embeddings; it does not enumerate source folders or invoke FFmpeg/FFprobe.
+Entries without enough cached data are skipped by the affected matcher and reported.
 
 #### Scan multiple directories, save results as JSON
 ```bash

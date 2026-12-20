@@ -21,7 +21,7 @@ using VDF.Core;
 namespace VDF.CLI.Commands {
 	internal static class CompareCommand {
 		internal static Command Build() {
-			var cmd = new Command("compare", "Compare previously scanned hashes and output duplicate groups. Requires a prior 'scan' run.");
+			var cmd = new Command("compare", "Rebuild duplicate groups from stored database data without rescanning source media.");
 
 			SharedOptions.AddCompareOptions(cmd);
 
@@ -35,11 +35,6 @@ namespace VDF.CLI.Commands {
 				if (engine.Settings.IncludeList.Count == 0)
 					engine.Settings.ScanAgainstEntireDatabase = true;
 				ScanRunner.WireProgress(engine);
-
-				// Compare-time AI needs: the union pass only reads embeddings cached by the
-				// scan, but --ai-partial constructs the ONNX session — provision like scan does.
-				if (engine.Settings.EnableAiPartialDetection)
-					await ScanRunner.EnsureAiComponentsAsync(engine.Settings, ct);
 
 				var duplicates = await ScanRunner.RunCompareAsync(engine, ct);
 

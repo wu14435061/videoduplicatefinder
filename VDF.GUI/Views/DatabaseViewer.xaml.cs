@@ -29,13 +29,17 @@ using VDF.GUI.ViewModels;
 namespace VDF.GUI.Views {
 	public class DatabaseViewer : Window {
 		readonly ListBox list;
+		readonly ListBox grid;
 		DatabaseViewerVM VM => (DatabaseViewerVM)DataContext!;
 
 		public DatabaseViewer() {
 			InitializeComponent();
 			list = this.FindControl<ListBox>("dbList")!;
-			var vm = new DatabaseViewerVM {
-				SelectionProvider = () => list.SelectedItems?.OfType<DatabaseEntryVM>() ?? Enumerable.Empty<DatabaseEntryVM>(),
+			grid = this.FindControl<ListBox>("dbGrid")!;
+			var vm = new DatabaseViewerVM();
+			vm.SelectionProvider = () => {
+				var selected = vmSelectionList()?.SelectedItems?.OfType<DatabaseEntryVM>();
+				return selected ?? Enumerable.Empty<DatabaseEntryVM>();
 			};
 			DataContext = vm;
 			Owner = ApplicationHelpers.MainWindow;
@@ -46,7 +50,11 @@ namespace VDF.GUI.Views {
 				["DB_DeleteSelectedEntries"] = vm.DeleteSelectedEntries,
 			};
 			KeyboardShortcutManager.Instance.ApplyBindings(list, commandMap);
+			KeyboardShortcutManager.Instance.ApplyBindings(grid, commandMap);
 			list.AddHandler(KeyDownEvent, OnListKeyDown, RoutingStrategies.Tunnel);
+			grid.AddHandler(KeyDownEvent, OnListKeyDown, RoutingStrategies.Tunnel);
+
+			ListBox? vmSelectionList() => vm.IsGridMode ? grid : list;
 		}
 
 		void DatabaseViewer_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -55,12 +63,13 @@ namespace VDF.GUI.Views {
 		void InitializeComponent() => AvaloniaXamlLoader.Load(this);
 
 		public void OnSelectionChanged(object? sender, SelectionChangedEventArgs e)
-			=> VM.SelectedCount = list.SelectedItems?.Count ?? 0;
+			=> VM.SelectedCount = (VM.IsGridMode ? grid.SelectedItems : list.SelectedItems)?.Count ?? 0;
 
 		// F2 starts the explicit path edit on the focused row (same as ✎ / double-click)
 		void OnListKeyDown(object? sender, KeyEventArgs e) {
 			if (e.Key != Key.F2) return;
-			if (list.SelectedItems?.OfType<DatabaseEntryVM>().FirstOrDefault() is { } entry) {
+			var activeList = VM.IsGridMode ? grid : list;
+			if (activeList.SelectedItems?.OfType<DatabaseEntryVM>().FirstOrDefault() is { } entry) {
 				entry.BeginPathEdit();
 				e.Handled = true;
 			}
@@ -82,15 +91,16 @@ namespace VDF.GUI.Views {
 
 		public void OnPathEditorKeyDown(object? sender, KeyEventArgs e) {
 			if (sender is not TextBox box || box.DataContext is not DatabaseEntryVM entry) return;
+			var activeList = VM.IsGridMode ? grid : list;
 			if (e.Key == Key.Enter) {
 				// Moving focus pushes the pending text through the LostFocus binding,
 				// which also fires CommitPathEdit below.
-				list.Focus();
+				activeList.Focus();
 				e.Handled = true;
 			}
 			else if (e.Key == Key.Escape) {
 				entry.CancelPathEdit();
-				list.Focus();
+				activeList.Focus();
 				e.Handled = true;
 			}
 		}

@@ -65,6 +65,7 @@ namespace VDF.Core {
 		// lazily for a compare-only run), saved after the hashing phase, and released once
 		// the compare snapshots are built — embeddings only occupy memory while needed.
 		internal AI.UnionEmbeddingStore? unionEmbeddingStore;
+		bool databaseOnlyComparison;
 
 		public ScanEngine() =>
 			// Armed and disarmed by the isScanning setter, so an idle engine owns no ticking timer.
@@ -353,6 +354,10 @@ namespace VDF.Core {
 					Logger.Instance.Info(T("Log.GatheringMediaInfo"));
 					if (!cancelationTokenSource.IsCancellationRequested)
 						await GatherInfos();
+					if (!cancelationTokenSource.IsCancellationRequested)
+						await GenerateFullSizeSampleFrames();
+					if (!cancelationTokenSource.IsCancellationRequested && Settings.GenerateLibraryThumbnails)
+						await GenerateLibraryThumbnails();
 					if (aiEmbeddingPipeline != null) {
 						// The bounded queue keeps this drain short, but on a slow CPU a few
 						// hundred frames can still be pending — give the wait its own stage.
@@ -398,12 +403,13 @@ namespace VDF.Core {
 
 		public async void StartCompare() {
 			try {
+				bool isDatabaseOnlyComparison = !compareIsChainedToSearch;
 				// Standalone compare runs (GUI compare-only rescan, CLI compare command) get
 				// their own log session; a compare chained to StartSearch stays in the scan's.
-				if (!compareIsChainedToSearch)
+				if (isDatabaseOnlyComparison)
 					Logger.Instance.BeginSession(T("Log.SessionCompare"));
 				compareIsChainedToSearch = false;
-				PrepareCompare();
+				PrepareCompare(isDatabaseOnlyComparison);
 				SearchTimer.Start();
 				ElapsedTimer.Start();
 				Logger.Instance.Info(T("Log.ScanForDuplicates"));
@@ -415,7 +421,7 @@ namespace VDF.Core {
 				// pass only adds pairs audio could not see (no/replaced audio, music-only).
 				if (!cancelationTokenSource.IsCancellationRequested && Settings.EnableAiPartialDetection)
 					await Task.Run(ScanForPartialDuplicatesVisual, cancelationTokenSource.Token);
-				if (!cancelationTokenSource.IsCancellationRequested)
+				if (!cancelationTokenSource.IsCancellationRequested && !isDatabaseOnlyComparison)
 					await Task.Run(BackfillTrackLanguages, cancelationTokenSource.Token);
 				if (cancelationTokenSource.IsCancellationRequested) {
 					// The passes swallow their internal OperationCanceledExceptions, so a
@@ -556,12 +562,13 @@ namespace VDF.Core {
 			DatabaseUtils.Database.Select(e => e.Path).ToHashSet(
 				CoreUtils.IsWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
-		void PrepareCompare() {
+		void PrepareCompare(bool isDatabaseOnlyComparison) {
+			databaseOnlyComparison = isDatabaseOnlyComparison;
 			// Fail fast like PrepareSearch: the visual partial pass constructs the ONNX
 			// session at the END of a compare run — without this gate a compare-only run
 			// with missing components dies hours in with a raw DllNotFoundException. The
 			// union pass only reads cached embeddings at compare time and needs nothing.
-			if (Settings.EnableAiPartialDetection)
+			if (Settings.EnableAiPartialDetection && !isDatabaseOnlyComparison)
 				AI.AiComponents.EnsureReady();
 			if (positionList.Count == 0) {
 				// Fresh process running compare-only (CLI 'compare' on an existing database):
@@ -581,8 +588,14 @@ namespace VDF.Core {
 				// The invalid flag is not persisted and defaults to true; it is normally
 				// cleared per entry by StartSearch's hashing pass. Without this pass a
 				// compare-only run sees every imported entry as invalid (0 files compared).
+			}
+			// A standalone compare operates on the archive, not on the currently mounted
+			// folders. Re-evaluate the transient validity flag without requiring source
+			// paths to exist or probing file attributes; the cached fingerprints are enough.
+			if (isDatabaseOnlyComparison) {
 				foreach (FileEntry entry in DatabaseUtils.Database) {
-					entry.invalid = InvalidEntry(entry, out _, out string? reason);
+					entry.invalid = InvalidEntry(entry, out _, out string? reason,
+						allowMissing: true, inspectFilesystem: false, includeAllDatabase: true);
 					if (entry.invalid && reason != null)
 						LogExcludedFile(entry, reason);
 				}
@@ -826,7 +839,8 @@ namespace VDF.Core {
 
 		// Check if entry should be excluded from the scan for any reason
 		// Returns true if the entry is invalid (should be excluded)
-		internal bool InvalidEntry(FileEntry entry, out bool reportProgress, out string? reason, bool allowMissing = false) {
+		internal bool InvalidEntry(FileEntry entry, out bool reportProgress, out string? reason,
+			bool allowMissing = false, bool inspectFilesystem = true, bool includeAllDatabase = false) {
 			reportProgress = true;
 			reason = null;
 
@@ -843,7 +857,7 @@ namespace VDF.Core {
 			 * This greatly improves performance if the file is on
 			 * a disconnected network/mobile drive
 			 */
-			if (!Settings.ScanAgainstEntireDatabase && !IsInIncludeScope(entry)) {
+			if (!Settings.ScanAgainstEntireDatabase && !includeAllDatabase && !IsInIncludeScope(entry)) {
 				reportProgress = false;
 				reason = "path is not in the included directories list";
 				return true;
@@ -893,7 +907,7 @@ namespace VDF.Core {
 			if (Settings.IgnoreReparsePoints) {
 				// The flag is stamped at FileEntry creation; entries from databases written
 				// before it existed get a one-time stat here and carry the result forward.
-				if (!entry.Flags.Has(EntryFlags.ReparsePointChecked)) {
+				if (!entry.Flags.Has(EntryFlags.ReparsePointChecked) && inspectFilesystem) {
 					try {
 						FileAttributes attributes = File.GetAttributes(entry.Path);
 						entry.Flags.Set(EntryFlags.ReparsePoint, (attributes & FileAttributes.ReparsePoint) != 0);
@@ -940,6 +954,9 @@ namespace VDF.Core {
 		});
 		public static void SaveDatabase() => DatabaseUtils.SaveDatabase();
 		public static void RemoveFromDatabase(FileEntry dbEntry) => DatabaseUtils.Database.Remove(dbEntry);
+		/// <summary>Returns the persisted entry for a result path, including its content fingerprint.</summary>
+		public static bool TryGetIndexedFileEntry(string path, out FileEntry entry) =>
+			DatabaseUtils.Database.TryGetValue(new FileEntry(path), out entry!);
 		public static void RecordDeletion(FileEntry key, bool keepForMatching) {
 			if (DatabaseUtils.Database.TryGetValue(key, out var entry)) {
 				entry.DeletedBySoftware = true;
@@ -1256,6 +1273,253 @@ namespace VDF.Core {
 				driveProgressTracker = null;
 				LogExcludedSummary();
 			}
+		}
+
+		async Task GenerateLibraryThumbnails() {
+			var entries = DatabaseUtils.Database
+				.Where(entry => !entry.IsImage && !entry.HistoryOnly &&
+					(Settings.ScanAgainstEntireDatabase || IsInIncludeScope(entry)))
+				.ToList();
+			InitProgress(entries.Count, "Generating persistent thumbnails");
+			try {
+				await GenerateLibraryThumbnailsCore(entries, cancelationTokenSource.Token, IncrementProgress);
+			}
+			catch (OperationCanceledException) {
+				Logger.Instance.Info("Persistent thumbnail generation cancelled; scan metadata will still be saved.");
+			}
+			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException) {
+				Logger.Instance.Error($"Persistent thumbnail generation failed; scan metadata will still be saved: {ex}");
+			}
+		}
+
+		/// <summary>
+		/// Persists the actual-resolution JPEG frame at every visual sampling position.
+		/// These frames are kept outside ScannedFiles.db and keyed by the content
+		/// fingerprint when available, so changing a drive letter does not require the
+		/// already indexed video to be decoded again.
+		/// </summary>
+		async Task GenerateFullSizeSampleFrames() {
+			var entries = DatabaseUtils.Database
+				.Where(entry => !entry.IsImage && !entry.HistoryOnly && entry.mediaInfo != null &&
+					(Settings.ScanAgainstEntireDatabase || IsInIncludeScope(entry)))
+				.ToList();
+			if (entries.Count == 0)
+				return;
+
+			int count = Math.Clamp(Settings.ThumbnailCount, 1, 100);
+			const int fullSizeWidth = 0;
+			const int jpegQuality = 90;
+			var archive = MediaThumbnailArchive.Open(DatabaseUtils.GetDatabaseFolderPath());
+			var positions = BuildSamplePositions(count);
+			int processed = 0, saved = 0, cached = 0, offline = 0, failed = 0;
+			InitProgress(entries.Count, "Saving full-size sample frames");
+			Logger.Instance.Info($"Full-size sample frames: checking {entries.Count:N0} video record(s), {count} frame(s) per video.");
+
+			async ValueTask ProcessEntry(FileEntry entry, CancellationToken token) {
+				try {
+					token.ThrowIfCancellationRequested();
+					if (archive.Contains(entry, count, fullSizeWidth, jpegQuality)) {
+						Interlocked.Increment(ref cached);
+						return;
+					}
+					if (!File.Exists(entry.Path)) {
+						Interlocked.Increment(ref offline);
+						return;
+					}
+
+					double durationSeconds = entry.mediaInfo!.Duration.TotalSeconds;
+					var frames = new List<byte[]>(count);
+					foreach (float position in positions) {
+						token.ThrowIfCancellationRequested();
+						TimeSpan timestamp = TimeSpan.FromSeconds(Math.Max(0, durationSeconds * position));
+						byte[]? jpeg = FfmpegEngine.ExtractThumbnailJpeg(
+							entry.Path, timestamp, fullSizeWidth, Settings.ExtendedFFToolsLogging, jpegQuality);
+						if (jpeg is { Length: > 0 })
+							frames.Add(jpeg);
+						else
+							Logger.Instance.Warn($"Full-size sample-frame extraction failed at {timestamp} for '{entry.Path}'.");
+					}
+					if (frames.Count == count && archive.TryStore(entry, count, fullSizeWidth, jpegQuality, frames))
+						Interlocked.Increment(ref saved);
+					else
+						Interlocked.Increment(ref failed);
+				}
+				catch (OperationCanceledException) { throw; }
+				catch (Exception ex) {
+					Logger.Instance.Error($"Full-size sample-frame extraction failed for '{entry.Path}': {ex}");
+					Interlocked.Increment(ref failed);
+				}
+				finally {
+					IncrementProgress(entry.Path);
+					Interlocked.Increment(ref processed);
+				}
+			}
+
+			try {
+				var groups = DriveScanPlanner.PartitionByDrive(entries);
+				foreach (DriveScanGroup group in groups) {
+					await Parallel.ForEachAsync(group.Entries,
+						new ParallelOptions {
+							CancellationToken = cancelationTokenSource.Token,
+							MaxDegreeOfParallelism = Math.Max(1, Settings.MaxDegreeOfParallelism)
+						}, ProcessEntry);
+				}
+			}
+			catch (OperationCanceledException) {
+				Logger.Instance.Info("Full-size sample-frame generation cancelled; scan metadata will still be saved.");
+			}
+			Logger.Instance.Info($"Full-size sample frames: saved {saved:N0}, reused {cached:N0}, offline {offline:N0}, failed {failed:N0}.");
+		}
+
+		/// <summary>Re-probes selected entries whose cached media metadata is missing or marked as failed.</summary>
+		public Task<(int Recalculated, int Failed)> RecalculateMissingMetadataAsync(
+			IEnumerable<FileEntry> selectedEntries,
+			CancellationToken token = default) {
+			if (isScanning)
+				throw new InvalidOperationException("Media metadata cannot be recalculated while a scan is running.");
+
+			var entries = selectedEntries
+				.Where(entry => entry.mediaInfo == null || entry.Flags.Any(EntryFlags.MetadataError))
+				.Distinct()
+				.ToList();
+			return Task.Run(() => {
+				int recalculated = 0;
+				int failed = 0;
+				Parallel.ForEach(entries, new ParallelOptions {
+					CancellationToken = token,
+					MaxDegreeOfParallelism = ParallelDegree
+				}, entry => {
+					if (!File.Exists(entry.Path)) {
+						entry.Flags.Set(EntryFlags.MetadataError);
+						Interlocked.Increment(ref failed);
+						return;
+					}
+
+					MediaInfo? info = FFProbeEngine.GetMediaInfo(entry.Path, Settings.ExtendedFFToolsLogging);
+					if (info == null) {
+						entry.Flags.Set(EntryFlags.MetadataError);
+						Interlocked.Increment(ref failed);
+						return;
+					}
+
+					entry.mediaInfo = info;
+					entry.Flags.Set(EntryFlags.MetadataError, false);
+					Interlocked.Increment(ref recalculated);
+				});
+				return (recalculated, failed);
+			}, token);
+		}
+
+		/// <summary>Extracts only missing persistent thumbnails for selected, already-indexed entries.</summary>
+		public async Task<int> GenerateMissingLibraryThumbnailsAsync(
+			IEnumerable<FileEntry> selectedEntries,
+			CancellationToken token = default,
+			Action<int, int>? onProgress = null) {
+			if (isScanning)
+				throw new InvalidOperationException("Persistent thumbnails cannot be generated while a scan is running.");
+			if (!Settings.UseNativeFfmpegBinding && !FFmpegExists)
+				throw new FFNotFoundException("Cannot find FFmpeg");
+			if (Settings.UseNativeFfmpegBinding && !NativeFFmpegExists)
+				throw new FFNotFoundException($"Cannot find FFmpeg libraries. {FFTools.FFmpegNative.FFmpegHelper.DescribeExpectedLibraries()}");
+
+			FfmpegEngine.HardwareAccelerationMode = Settings.HardwareAccelerationMode;
+			FfmpegEngine.CustomFFArguments = Settings.CustomFFArguments;
+			FfmpegEngine.UseNativeBinding = Settings.UseNativeFfmpegBinding;
+			DatabaseUtils.CustomDatabaseFolder = Settings.CustomDatabaseFolder;
+			DatabaseUtils.InvalidateDatabaseFolder();
+
+			var entries = selectedEntries
+				.Where(entry => !entry.IsImage && !entry.HistoryOnly)
+				.Distinct()
+				.ToList();
+			return await GenerateLibraryThumbnailsCore(entries, token, null, onProgress);
+		}
+
+		async Task<int> GenerateLibraryThumbnailsCore(
+			List<FileEntry> entries,
+			CancellationToken token,
+			Action<string>? onEntryProcessed,
+			Action<int, int>? onProgress = null) {
+			int count = Math.Clamp(Settings.LibraryThumbnailCount, 1, 10);
+			int width = Math.Clamp(Settings.LibraryThumbnailWidth, 32, 4096);
+			int quality = Math.Clamp(Settings.LibraryThumbnailQuality, 1, 100);
+			if (count != Settings.LibraryThumbnailCount || width != Settings.LibraryThumbnailWidth || quality != Settings.LibraryThumbnailQuality)
+				Logger.Instance.Warn($"Persistent thumbnail settings were outside supported bounds; using count={count}, width={width}, quality={quality}.");
+
+			Logger.Instance.Info($"Persistent thumbnails: checking {entries.Count:N0} video record(s), {count} frame(s) per video, max width {width}px, JPEG quality {quality}.");
+			var archive = MediaThumbnailArchive.Open(DatabaseUtils.GetDatabaseFolderPath());
+			int saved = 0, cached = 0, offline = 0, failed = 0;
+			int processed = 0;
+			var positions = BuildSamplePositions(count);
+
+			ValueTask ProcessEntry(FileEntry entry, CancellationToken token) {
+				try {
+					token.ThrowIfCancellationRequested();
+					if (archive.Contains(entry, count, width, quality)) {
+						Interlocked.Increment(ref cached);
+						return ValueTask.CompletedTask;
+					}
+					if (!File.Exists(entry.Path)) {
+						Interlocked.Increment(ref offline);
+						return ValueTask.CompletedTask;
+					}
+					var frames = new List<byte[]>(count);
+					double durationSeconds = entry.mediaInfo?.Duration.TotalSeconds ?? 0;
+					foreach (float position in positions) {
+						token.ThrowIfCancellationRequested();
+						TimeSpan timestamp = TimeSpan.FromSeconds(Math.Max(0, durationSeconds * position));
+						byte[]? jpeg = FfmpegEngine.ExtractThumbnailJpeg(
+							entry.Path, timestamp, width, Settings.ExtendedFFToolsLogging, quality);
+						if (jpeg is { Length: > 0 })
+							frames.Add(jpeg);
+						else
+							Logger.Instance.Warn($"Persistent thumbnail extraction failed at {timestamp} for '{entry.Path}'.");
+					}
+					if (frames.Count > 0 && archive.TryStore(entry, count, width, quality, frames))
+						Interlocked.Increment(ref saved);
+					else
+						Interlocked.Increment(ref failed);
+				}
+				catch (OperationCanceledException) {
+					throw;
+				}
+				catch (Exception ex) {
+					Logger.Instance.Error($"Persistent thumbnail extraction failed for '{entry.Path}': {ex}");
+					Interlocked.Increment(ref failed);
+				}
+				finally {
+					onEntryProcessed?.Invoke(entry.Path);
+					if (onProgress != null)
+						onProgress(Interlocked.Increment(ref processed), entries.Count);
+				}
+				return ValueTask.CompletedTask;
+			}
+
+			List<DriveScanGroup> driveGroups = DriveScanPlanner.PartitionByDrive(entries);
+			if (Settings.MaxDegreeOfParallelism == 1) {
+				foreach (DriveScanGroup group in driveGroups) {
+					await Parallel.ForEachAsync(group.Entries,
+						new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = 1 },
+						(entry, entryToken) => ProcessEntry(entry, entryToken));
+				}
+			}
+			else {
+				token.ThrowIfCancellationRequested();
+				DriveScanPlanner.ClassifyGroups(driveGroups, Settings.DriveTypeOverrides,
+					DriveScanPlanner.IsNetworkRoot,
+					group => DriveScanPlanner.ProbeSeekLatencyMs(group.Entries.Where(entry => File.Exists(entry.Path))),
+					DriveScanPlanner.QueryHasSeekPenalty);
+				DriveScanPlanner.AssignParallelism(driveGroups, Settings.MaxDegreeOfParallelism,
+					Settings.HddMaxDegreeOfParallelism, Environment.ProcessorCount);
+				var tasks = new List<Task>(driveGroups.Count);
+				foreach (DriveScanGroup group in driveGroups)
+					tasks.Add(Parallel.ForEachAsync(group.Entries,
+						new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = group.DegreeOfParallelism },
+						(entry, entryToken) => ProcessEntry(entry, entryToken)));
+				await Task.WhenAll(tasks);
+			}
+			Logger.Instance.Info($"Persistent thumbnails complete: {saved:N0} saved, {cached:N0} already cached, {offline:N0} offline, {failed:N0} failed.");
+			return saved;
 		}
 
 
@@ -2063,26 +2327,35 @@ namespace VDF.Core {
 				return row;
 			}
 
-			foreach (var bucket in DatabaseUtils.Database
+			var hashBuckets = DatabaseUtils.Database
 				.Where(e => !e.HistoryOnly && !string.IsNullOrWhiteSpace(e.OsHash))
-				.GroupBy(e => e.OsHash!, StringComparer.OrdinalIgnoreCase)) {
+				.GroupBy(e => e.FileSize)
+				.SelectMany(sizeBucket => sizeBucket.GroupBy(e => e.OsHash!, StringComparer.OrdinalIgnoreCase));
+			foreach (var bucket in hashBuckets) {
 				if (cancelationTokenSource.IsCancellationRequested) return;
 				if (bucket.Count() < 2) continue;
-				// Keep the normal scan filters. A missing original may still be shown
-				// alongside a live copy, without enabling offline visual comparisons.
-				var candidates = bucket.Where(e => !InvalidEntry(e, out _, out _, allowMissing: true))
+				// Keep the normal archive filters. Missing originals participate in the
+				// stored-fingerprint comparison just like online files.
+				var candidates = bucket.Where(e => !InvalidEntry(e, out _, out _, allowMissing: true,
+						inspectFilesystem: !databaseOnlyComparison,
+						includeAllDatabase: databaseOnlyComparison))
 					.Select(e => (Entry: e, Exists: File.Exists(e.Path))).OrderByDescending(x => x.Exists).ToList();
-				for (int i = 0; i < candidates.Count && candidates[i].Exists; i++) {
+				for (int i = 0; i < candidates.Count; i++) {
 					if (cancelationTokenSource.IsCancellationRequested) return;
 					var a = candidates[i].Entry;
 					for (int j = i + 1; j < candidates.Count; j++) {
 						var b = candidates[j].Entry;
 						if (paths.Equals(a.Folder, b.Folder) || !PassesFolderMatchGate(a, b)) continue;
-						if (rows.TryGetValue(a.Path, out var first) && rows.TryGetValue(b.Path, out var second)
-							&& first.GroupId == second.GroupId) continue;
 						if (Settings.ExcludeHardLinks && candidates[j].Exists && HardLinkUtils.AreSameFile(a.Path, b.Path)) continue;
 						var left = Row(a);
 						var right = Row(b);
+						left.Flags |= DuplicateFlags.OsHashCandidate;
+						right.Flags |= DuplicateFlags.OsHashCandidate;
+						if (a.mediaInfo == null || !a.HasComparisonData())
+							left.Flags |= DuplicateFlags.AnalysisDataInsufficient;
+						if (b.mediaInfo == null || !b.HasComparisonData())
+							right.Flags |= DuplicateFlags.AnalysisDataInsufficient;
+						if (left.GroupId == right.GroupId) continue;
 						// Merge result rows only. Database identity remains the full path.
 						var target = groups[left.GroupId];
 						var source = groups[right.GroupId];
@@ -2806,6 +3079,32 @@ namespace VDF.Core {
 			positionList.AddRange(BuildSamplePositions(Settings.ThumbnailCount));
 		}
 
+		/// <summary>
+		/// Loads the full-resolution sampling frames persisted after a scan. The archive
+		/// uses the scan sampling count as part of its key, so a changed sampling setting
+		/// naturally misses and lets the caller fall back to FFmpeg extraction.
+		/// </summary>
+		bool TryLoadArchivedSampleFrames(DuplicateItem item, out List<byte[]> frames, out List<TimeSpan> timestamps) {
+			frames = new List<byte[]>();
+			timestamps = new List<TimeSpan>();
+			if (item.IsImage || positionList.Count == 0)
+				return false;
+			if (!DatabaseUtils.Database.TryGetValue(new FileEntry(item.Path), out FileEntry? databaseEntry))
+				return false;
+
+			var archive = MediaThumbnailArchive.Open(DatabaseUtils.GetDatabaseFolderPath());
+			if (!archive.TryGet(databaseEntry, positionList.Count, 0, 90,
+				out byte[][] archived, out _) || archived.Length != positionList.Count ||
+				archived.Any(frame => frame.Length == 0))
+				return false;
+
+			double durationSeconds = item.Duration.TotalSeconds;
+			frames.AddRange(archived);
+			timestamps.AddRange(positionList.Select(position =>
+				TimeSpan.FromSeconds(Math.Max(0, durationSeconds * position))));
+			return true;
+		}
+
 		public async Task RetrieveThumbnailsForItems(IEnumerable<DuplicateItem> items) {
 			// Explicit reloads also refresh thumbnails whose extraction width is below the
 			// current setting (issue #777); the automatic post-scan pass does not.
@@ -2851,20 +3150,27 @@ namespace VDF.Core {
 						Interlocked.Increment(ref loaded);
 					}
 					else {
-						list = new List<byte[]>(positionList.Count);
-						timeStamps = new List<TimeSpan>(positionList.Count);
-						int failedPositions = 0;
-						for (int j = 0; j < positionList.Count; j++) {
-							var timestamp = TimeSpan.FromSeconds(entry.Duration.TotalSeconds * positionList[j]);
-							var b = FfmpegEngine.ExtractThumbnailJpeg(entry.Path, timestamp, maxDim, Settings.ExtendedFFToolsLogging);
-							if (b == null || b.Length == 0) {
-								failedPositions++;
-								Logger.Instance.Warn($"Failed extracting thumbnail at {timestamp} for '{entry.Path}', skipping that position.");
-								continue;
-							}
-							list.Add(b);
-							timeStamps.Add(timestamp);
+						if (TryLoadArchivedSampleFrames(entry, out List<byte[]> archivedFrames, out List<TimeSpan> archivedTimestamps)) {
+							list = archivedFrames;
+							timeStamps = archivedTimestamps;
+							entry.ThumbnailWidth = maxDim;
+							Interlocked.Increment(ref loaded);
 						}
+						else {
+							list = new List<byte[]>(positionList.Count);
+							timeStamps = new List<TimeSpan>(positionList.Count);
+							int failedPositions = 0;
+							for (int j = 0; j < positionList.Count; j++) {
+								var timestamp = TimeSpan.FromSeconds(entry.Duration.TotalSeconds * positionList[j]);
+								var b = FfmpegEngine.ExtractThumbnailJpeg(entry.Path, timestamp, maxDim, Settings.ExtendedFFToolsLogging);
+								if (b == null || b.Length == 0) {
+									failedPositions++;
+									Logger.Instance.Warn($"Failed extracting thumbnail at {timestamp} for '{entry.Path}', skipping that position.");
+									continue;
+								}
+								list.Add(b);
+								timeStamps.Add(timestamp);
+							}
 						if (list.Count == 0 && NoThumbnailImage != null) {
 							list.Add(NoThumbnailImage);
 							timeStamps.Add(TimeSpan.Zero);
@@ -2880,6 +3186,7 @@ namespace VDF.Core {
 						else if (list.Count > 0) {
 							entry.ThumbnailWidth = maxDim;
 							Interlocked.Increment(ref loaded);
+						}
 						}
 					}
 					Debug.Assert(timeStamps != null);
@@ -2943,20 +3250,27 @@ namespace VDF.Core {
 						Interlocked.Increment(ref loaded);
 					}
 					else {
-						list = new List<byte[]>(positionList.Count);
-						timeStamps = new List<TimeSpan>(positionList.Count);
-						int failedPositions = 0;
-						for (int j = 0; j < positionList.Count; j++) {
-							var timestamp = TimeSpan.FromSeconds(entry.Duration.TotalSeconds * positionList[j]);
-							var b = FfmpegEngine.ExtractThumbnailJpeg(entry.Path, timestamp, maxDim, Settings.ExtendedFFToolsLogging);
-							if (b == null || b.Length == 0) {
-								failedPositions++;
-								Logger.Instance.Warn($"Failed extracting thumbnail at {timestamp} for '{entry.Path}', skipping that position.");
-								continue;
-							}
-							list.Add(b);
-							timeStamps.Add(timestamp);
+						if (TryLoadArchivedSampleFrames(entry, out List<byte[]> archivedFrames, out List<TimeSpan> archivedTimestamps)) {
+							list = archivedFrames;
+							timeStamps = archivedTimestamps;
+							entry.ThumbnailWidth = maxDim;
+							Interlocked.Increment(ref loaded);
 						}
+						else {
+							list = new List<byte[]>(positionList.Count);
+							timeStamps = new List<TimeSpan>(positionList.Count);
+							int failedPositions = 0;
+							for (int j = 0; j < positionList.Count; j++) {
+								var timestamp = TimeSpan.FromSeconds(entry.Duration.TotalSeconds * positionList[j]);
+								var b = FfmpegEngine.ExtractThumbnailJpeg(entry.Path, timestamp, maxDim, Settings.ExtendedFFToolsLogging);
+								if (b == null || b.Length == 0) {
+									failedPositions++;
+									Logger.Instance.Warn($"Failed extracting thumbnail at {timestamp} for '{entry.Path}', skipping that position.");
+									continue;
+								}
+								list.Add(b);
+								timeStamps.Add(timestamp);
+							}
 						if (list.Count == 0 && NoThumbnailImage != null) {
 							list.Add(NoThumbnailImage);
 							timeStamps.Add(TimeSpan.Zero);
@@ -2972,6 +3286,7 @@ namespace VDF.Core {
 						else if (list.Count > 0) {
 							entry.ThumbnailWidth = maxDim;
 							Interlocked.Increment(ref loaded);
+						}
 						}
 					}
 					Debug.Assert(timeStamps != null);

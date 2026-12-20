@@ -14,6 +14,8 @@
 // */
 //
 
+using VDF.Core;
+using VDF.Core.Utils;
 using VDF.GUI.ViewModels;
 
 namespace VDF.GUI.Tests {
@@ -98,6 +100,39 @@ namespace VDF.GUI.Tests {
 		public void TrashReportsSuccess_ButFileRemains_Throws() {
 			Assert.True(Throws(() => DiskDeletion.DeleteOne(P, permanently: false, batchedRecycle: false, batchRecycled: false,
 				fileExists: _ => true, deleteFile: _ => { }, moveToTrash: _ => true)));
+		}
+
+		[Fact]
+		public void PhysicalDeleteRequiresTheScannedSizeAndOsHash() {
+			string folder = Path.Combine(Path.GetTempPath(), $"vdf-delete-check-{Guid.NewGuid():N}");
+			Directory.CreateDirectory(folder);
+			string path = Path.Combine(folder, "video.mp4");
+			try {
+				File.WriteAllBytes(path, Enumerable.Repeat((byte)1, 200_000).ToArray());
+				var snapshot = new FileEntry(path) { OsHash = OsHashUtils.TryCompute(path) };
+				Assert.True(DiskDeletion.ExistsAndMatchesSnapshot(path, snapshot));
+
+				File.WriteAllBytes(path, Enumerable.Repeat((byte)2, 200_000).ToArray());
+				Assert.Throws<InvalidOperationException>(() => DiskDeletion.ExistsAndMatchesSnapshot(path, snapshot));
+			}
+			finally {
+				Directory.Delete(folder, recursive: true);
+			}
+		}
+
+		[Fact]
+		public void PhysicalDeleteRefusesRecordsWithoutAnOsHash() {
+			string folder = Path.Combine(Path.GetTempPath(), $"vdf-delete-check-{Guid.NewGuid():N}");
+			Directory.CreateDirectory(folder);
+			string path = Path.Combine(folder, "video.mp4");
+			try {
+				File.WriteAllBytes(path, Enumerable.Repeat((byte)1, 200_000).ToArray());
+				Assert.Throws<InvalidOperationException>(() =>
+					DiskDeletion.ExistsAndMatchesSnapshot(path, new FileEntry(path)));
+			}
+			finally {
+				Directory.Delete(folder, recursive: true);
+			}
 		}
 
 		// ── RunChunked ──────────────────────────────────────────────────────

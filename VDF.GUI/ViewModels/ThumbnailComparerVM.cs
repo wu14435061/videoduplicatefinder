@@ -24,7 +24,10 @@ using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using ReactiveUI;
+using VDF.Core;
 using VDF.Core.FFTools;
+using VDF.Core.Utils;
+using VDF.Core.ViewModels;
 using VDF.GUI.Data;
 using VDF.GUI.Utils;
 
@@ -939,6 +942,19 @@ namespace VDF.GUI.ViewModels {
 			Item = duplicateItem;
 		}
 
+		static bool TryLoadArchivedFrames(DuplicateItem item, out byte[][] frames) {
+			frames = Array.Empty<byte[]>();
+			if (item.IsImage || item.ThumbnailTimestamps.Count == 0 ||
+				!ScanEngine.TryGetIndexedFileEntry(item.Path, out FileEntry databaseEntry))
+				return false;
+
+			var archive = MediaThumbnailArchive.Open(
+				CoreUtils.ResolveDatabaseFolder(SettingsFile.Instance.CustomDatabaseFolder));
+			return archive.TryGet(databaseEntry, item.ThumbnailTimestamps.Count, 0, 90,
+				out frames, out _) && frames.Length == item.ThumbnailTimestamps.Count &&
+				frames.All(frame => frame.Length > 0);
+		}
+
 		/// <summary>
 		/// Extracts the full-size frames and joins them into the pane strip. The token
 		/// is checked between frame grabs — a single FFmpeg call can't be aborted, but
@@ -959,14 +975,18 @@ namespace VDF.GUI.ViewModels {
 					frameLoaded?.Invoke();
 				}
 				else {
+					byte[][] archivedFrames;
+					bool loadedFromArchive = TryLoadArchivedFrames(Item.ItemInfo, out archivedFrames);
 					for (int i = 0; i < Item.ItemInfo.ThumbnailTimestamps.Count; i++) {
 						if (ct.IsCancellationRequested) break;
-						var b = FfmpegEngine.GetThumbnail(new FfmpegSettings {
-							File = Item.ItemInfo.Path,
-							Position = Item.ItemInfo.ThumbnailTimestamps[i],
-							GrayScale = 0,
-							Fullsize = 1
-						}, SettingsFile.Instance.ExtendedFFToolsLogging);
+						byte[]? b = loadedFromArchive && i < archivedFrames.Length
+							? archivedFrames[i]
+							: FfmpegEngine.GetThumbnail(new FfmpegSettings {
+								File = Item.ItemInfo.Path,
+								Position = Item.ItemInfo.ThumbnailTimestamps[i],
+								GrayScale = 0,
+								Fullsize = 1
+							}, SettingsFile.Instance.ExtendedFFToolsLogging);
 						if (b != null && b.Length > 0) {
 							using var byteStream = new MemoryStream(b);
 							var bmp = new Bitmap(byteStream);

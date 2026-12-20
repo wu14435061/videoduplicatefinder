@@ -16,6 +16,8 @@
 
 using System;
 using System.Linq;
+using VDF.Core;
+using VDF.Core.Utils;
 
 namespace VDF.GUI.ViewModels {
 	/// <summary>
@@ -23,6 +25,31 @@ namespace VDF.GUI.ViewModels {
 	/// decisions are unit-testable with fake file operations.
 	/// </summary>
 	internal static class DiskDeletion {
+		internal static bool ExistsAndMatchesSnapshot(string path, FileEntry? snapshot) {
+			if (!File.Exists(path))
+				return false;
+			if (snapshot == null)
+				throw new InvalidOperationException($"'{path}' is not present in the scan database; refusing a stale delete request.");
+
+			string fullPath = Path.GetFullPath(path);
+			StringComparison pathComparison = CoreUtils.IsWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+			if (!string.Equals(fullPath, snapshot.Path, pathComparison))
+				throw new InvalidOperationException($"The path for '{path}' no longer matches its database record; refusing deletion.");
+			if (string.IsNullOrWhiteSpace(snapshot.OsHash))
+				throw new InvalidOperationException($"'{path}' has no stored OsHash; rescan it before deleting so the file can be revalidated.");
+
+			var before = new FileInfo(fullPath);
+			long sizeBefore = before.Length;
+			if (sizeBefore != snapshot.FileSize)
+				throw new InvalidOperationException($"The size of '{path}' changed since it was scanned; refusing deletion.");
+			string? currentHash = OsHashUtils.TryCompute(fullPath);
+			var after = new FileInfo(fullPath);
+			if (!after.Exists || after.Length != sizeBefore ||
+				!string.Equals(currentHash, snapshot.OsHash, StringComparison.OrdinalIgnoreCase))
+				throw new InvalidOperationException($"The OsHash or size of '{path}' changed since it was scanned; refusing deletion.");
+			return true;
+		}
+
 		/// <summary>
 		/// Chunk size for batched shell recycling. One whole-batch SHFileOperation kept
 		/// the busy overlay at "0/N" for the entire operation (#849 report) - the shell

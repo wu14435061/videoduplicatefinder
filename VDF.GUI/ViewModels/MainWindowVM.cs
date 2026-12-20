@@ -1740,10 +1740,14 @@ Non-Windows setup:
 		/// defaults (e.g. ThumbnailMaxWidth 100 instead of the configured value),
 		/// producing pixelated thumbnails (issue #778).
 		/// </summary>
-		void SyncCoreSettings() {
+		internal void SyncCoreSettings() {
 			Scanner.Settings.IncludeSubDirectories = SettingsFile.Instance.IncludeSubDirectories;
 			Scanner.Settings.IncludeImages = SettingsFile.Instance.IncludeImages;
 			Scanner.Settings.GeneratePreviewThumbnails = SettingsFile.Instance.GeneratePreviewThumbnails;
+			Scanner.Settings.GenerateLibraryThumbnails = SettingsFile.Instance.GenerateLibraryThumbnails;
+			Scanner.Settings.LibraryThumbnailCount = SettingsFile.Instance.LibraryThumbnailCount;
+			Scanner.Settings.LibraryThumbnailWidth = SettingsFile.Instance.LibraryThumbnailWidth;
+			Scanner.Settings.LibraryThumbnailQuality = SettingsFile.Instance.LibraryThumbnailQuality;
 			Scanner.Settings.IgnoreReadOnlyFolders = SettingsFile.Instance.IgnoreReadOnlyFolders;
 			Scanner.Settings.IgnoreReparsePoints = SettingsFile.Instance.IgnoreReparsePoints;
 			Scanner.Settings.ExcludeHardLinks = SettingsFile.Instance.ExcludeHardLinks;
@@ -2004,6 +2008,18 @@ Non-Windows setup:
 					: (blackList ? App.Lang["Message.DeleteFromListBlacklistConfirm"] : App.Lang["Message.DeleteFromListConfirm"]);
 			confirmMessage += Environment.NewLine + Environment.NewLine +
 				string.Format(App.Lang["Message.DeleteConfirmStats"], toDelete.Count, totalSizeToDelete.BytesToString());
+			if (fromDisk) {
+				var selectedForDeletion = new HashSet<DuplicateItemVM>(toDelete, ReferenceEqualityComparer<DuplicateItemVM>.Instance);
+				bool onlyOfflineSurvivor = Duplicates
+					.GroupBy(item => item.ItemInfo.GroupId)
+					.Any(group => {
+						var remaining = group.Where(item => !selectedForDeletion.Contains(item)).ToList();
+						return group.Any(selectedForDeletion.Contains) && remaining.Count > 0 &&
+							remaining.All(item => !File.Exists(item.ItemInfo.Path));
+					});
+				if (onlyOfflineSurvivor)
+					confirmMessage += Environment.NewLine + Environment.NewLine + App.Lang["Message.DeleteOfflineSurvivorWarning"];
+			}
 
 			MessageBoxButtons? dlgResult = await MessageBoxService.Show(confirmMessage,
 				MessageBoxButtons.Yes | MessageBoxButtons.No);
@@ -2050,9 +2066,28 @@ Non-Windows setup:
 					// overlay frozen for the entire operation (#849 report), because the
 					// shell call IS the deletion and the counting only ran afterwards.
 					// Per-file success is determined by re-checking existence.
-					bool batchedRecycle = fromDisk && !permanently && !createLinks && CoreUtils.IsWindows;
+					// Recycle verification is intentionally per-file: a batch would inspect
+					// every path before deleting any of them, leaving a larger replacement
+					// window between OsHash validation and the destructive operation.
+					bool batchedRecycle = false;
+					var pathComparer = CoreUtils.IsWindows ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+					var snapshots = new Dictionary<string, FileEntry?>(pathComparer);
+					if (fromDisk || createLinks) {
+						foreach (var item in toDelete) {
+							var key = Path.GetFullPath(item.ItemInfo.Path);
+							if (snapshots.ContainsKey(key)) continue;
+							var probe = new FileEntry { Path = key };
+							DatabaseUtils.Database.TryGetValue(probe, out FileEntry? snapshot);
+							snapshots.Add(key, snapshot);
+						}
+					}
+					bool ExistsAndMatchesSnapshot(string path) {
+						string key = Path.GetFullPath(path);
+						snapshots.TryGetValue(key, out FileEntry? snapshot);
+						return DiskDeletion.ExistsAndMatchesSnapshot(path, snapshot);
+					}
 					DiskDeletion.RunChunked(toDelete, DiskDeletion.RecycleChunkSize, batchedRecycle,
-						d => d.ItemInfo.Path, File.Exists,
+						d => d.ItemInfo.Path, fromDisk || createLinks ? ExistsAndMatchesSnapshot : File.Exists,
 						paths => {
 							var fs = new FileUtils.SHFILEOPSTRUCT {
 								wFunc = FileUtils.FileOperationType.FO_DELETE,
@@ -2074,7 +2109,7 @@ Non-Windows setup:
 							bool deletedBySoftware = false;
 
 							if (createLinks) {
-								if (!File.Exists(dub.ItemInfo.Path)) {
+								if (!ExistsAndMatchesSnapshot(dub.ItemInfo.Path)) {
 									missingOnDisk++;
 									Logger.Instance.Warn($"'{dub.ItemInfo.Path}' no longer exists on disk; removing entry only.");
 								}
@@ -2095,7 +2130,7 @@ Non-Windows setup:
 							}
 							else if (fromDisk) {
 								switch (DiskDeletion.DeleteOne(dub.ItemInfo.Path, permanently, batchedRecycle,
-										wasBatchRecycled, File.Exists, File.Delete, FileUtils.MoveToTrash)) {
+										wasBatchRecycled, ExistsAndMatchesSnapshot, File.Delete, FileUtils.MoveToTrash)) {
 									case DiskDeletion.Outcome.Deleted:
 									case DiskDeletion.Outcome.AlreadyRecycled:
 										deletedBySoftware = true;

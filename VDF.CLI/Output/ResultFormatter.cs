@@ -89,7 +89,9 @@ namespace VDF.CLI.Output {
 					// AI-union pairs are the lower-confidence matches — users need to see
 					// which pairing came from the AI pass before acting on it.
 					string ai = item.Flags.HasFlag(VDF.Core.DuplicateFlags.AiMatched) ? " [AI]" : string.Empty;
-					sb.AppendLine($"  {item.Similarity,6:F1}%  {item.Path}{best}{partial}{ai}");
+					string osHash = item.IsOsHashCandidate ? " [OsHash candidate - not byte-verified]" : string.Empty;
+					string incomplete = item.HasInsufficientAnalysisData ? " [analysis data insufficient]" : string.Empty;
+					sb.AppendLine($"  {item.Similarity,6:F1}%  {item.Path}{best}{partial}{ai}{osHash}{incomplete}");
 					if (!item.IsImage) {
 						string details = $"         {item.FrameSize ?? "?"}, {item.Format ?? "?"}, {item.Fps:F2} fps, {item.BitRateKbs} kbps, {item.Duration:hh\\:mm\\:ss}";
 						if (item.AudioLanguages.Length > 0)

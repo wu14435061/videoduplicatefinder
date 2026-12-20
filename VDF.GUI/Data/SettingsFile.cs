@@ -223,6 +223,26 @@ namespace VDF.GUI.Data {
 			get;
 			set => this.RaiseAndSetIfChanged(ref field, value);
 		} = true;
+		[JsonPropertyName("GenerateLibraryThumbnails")]
+		public bool GenerateLibraryThumbnails {
+			get;
+			set => this.RaiseAndSetIfChanged(ref field, value);
+		}
+		[JsonPropertyName("LibraryThumbnailCount")]
+		public int LibraryThumbnailCount {
+			get;
+			set => this.RaiseAndSetIfChanged(ref field, Math.Clamp(value, 1, 10));
+		} = 3;
+		[JsonPropertyName("LibraryThumbnailWidth")]
+		public int LibraryThumbnailWidth {
+			get;
+			set => this.RaiseAndSetIfChanged(ref field, Math.Clamp(value, 32, 4096));
+		} = 256;
+		[JsonPropertyName("LibraryThumbnailQuality")]
+		public int LibraryThumbnailQuality {
+			get;
+			set => this.RaiseAndSetIfChanged(ref field, Math.Clamp(value, 1, 100));
+		} = 75;
 		[JsonPropertyName("ThumbnailMaxWidth")]
 		public int ThumbnailMaxWidth {
 			get;

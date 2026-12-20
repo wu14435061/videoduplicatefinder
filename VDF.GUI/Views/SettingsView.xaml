@@ -644,6 +644,34 @@
               </views:SettingRow>
 
               <views:SettingRow
+                  Title="{Binding Source={x:Static local:App.Lang}, Path=[MainWindow.Settings.GenerateLibraryThumbnails]}"
+                  Description="{Binding Source={x:Static local:App.Lang}, Path=[MainWindow.Settings.GenerateLibraryThumbnailsTooltip]}">
+                <ToggleSwitch Classes="plain"
+                              IsChecked="{Binding Source={x:Static Settings:SettingsFile.Instance}, Path=GenerateLibraryThumbnails}" />
+              </views:SettingRow>
+
+              <views:SettingRow
+                  Title="{Binding Source={x:Static local:App.Lang}, Path=[MainWindow.Settings.LibraryThumbnailCount]}">
+                <NumericUpDown Classes="stepper" Minimum="1" Maximum="10" Increment="1"
+                               IsEnabled="{Binding Source={x:Static Settings:SettingsFile.Instance}, Path=GenerateLibraryThumbnails}"
+                               Value="{Binding Source={x:Static Settings:SettingsFile.Instance}, Path=LibraryThumbnailCount}" />
+              </views:SettingRow>
+
+              <views:SettingRow
+                  Title="{Binding Source={x:Static local:App.Lang}, Path=[MainWindow.Settings.LibraryThumbnailWidth]}">
+                <NumericUpDown Classes="stepper" Minimum="32" Maximum="4096" Increment="32"
+                               IsEnabled="{Binding Source={x:Static Settings:SettingsFile.Instance}, Path=GenerateLibraryThumbnails}"
+                               Value="{Binding Source={x:Static Settings:SettingsFile.Instance}, Path=LibraryThumbnailWidth}" />
+              </views:SettingRow>
+
+              <views:SettingRow
+                  Title="{Binding Source={x:Static local:App.Lang}, Path=[MainWindow.Settings.LibraryThumbnailQuality]}">
+                <NumericUpDown Classes="stepper" Minimum="1" Maximum="100" Increment="5"
+                               IsEnabled="{Binding Source={x:Static Settings:SettingsFile.Instance}, Path=GenerateLibraryThumbnails}"
+                               Value="{Binding Source={x:Static Settings:SettingsFile.Instance}, Path=LibraryThumbnailQuality}" />
+              </views:SettingRow>
+
+              <views:SettingRow
                   Title="{Binding Source={x:Static local:App.Lang}, Path=[MainWindow.Settings.ThumbnailMaxWidth]}"
                   Description="{Binding Source={x:Static local:App.Lang}, Path=[MainWindow.Settings.ThumbnailMaxWidthTooltip]}">
                 <NumericUpDown Classes="stepper" Minimum="48" Maximum="960" Increment="48"

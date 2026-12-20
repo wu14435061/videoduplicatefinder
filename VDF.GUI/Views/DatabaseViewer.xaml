@@ -97,6 +97,9 @@
         <ToggleButton Classes="chip" Margin="8,0,0,0" IsChecked="{Binding IsErrorsOnly, Mode=OneWay}"
                       Command="{Binding ToggleErrorsOnlyCommand}"
                       Content="{Binding ErrorsChipText}" />
+        <ToggleButton Classes="chip" Margin="4,0,0,0" IsChecked="{Binding IsMissingThumbnailsOnly, Mode=OneWay}"
+                      Command="{Binding ToggleMissingThumbnailsOnlyCommand}"
+                      Content="{Binding MissingThumbnailsChipText}" />
         <Button Classes="chip" Margin="4,0,0,0"
                 AutomationProperties.Name="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.FilterFlags]}">
           <Button.Content>
@@ -185,10 +188,16 @@
             <MenuFlyout>
               <MenuItem Command="{Binding SetSortCommand}" CommandParameter="Path"
                         Header="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.Sort.Path]}" />
+              <MenuItem Command="{Binding SetSortCommand}" CommandParameter="FileName"
+                        Header="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.Sort.FileName]}" />
+              <MenuItem Command="{Binding SetSortCommand}" CommandParameter="Directory"
+                        Header="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.Sort.Directory]}" />
               <MenuItem Command="{Binding SetSortCommand}" CommandParameter="Size"
                         Header="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.Sort.Size]}" />
               <MenuItem Command="{Binding SetSortCommand}" CommandParameter="Created"
                         Header="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.Sort.Created]}" />
+              <MenuItem Command="{Binding SetSortCommand}" CommandParameter="Modified"
+                        Header="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.Sort.Modified]}" />
               <MenuItem Command="{Binding SetSortCommand}" CommandParameter="Duration"
                         Header="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.Sort.Duration]}" />
               <MenuItem Command="{Binding SetSortCommand}" CommandParameter="Bitrate"
@@ -213,6 +222,8 @@
             </MenuFlyout>
           </Button.Flyout>
         </Button>
+        <ToggleButton Classes="chip" Margin="8,0,0,0" IsChecked="{Binding IsGridMode}"
+                      Content="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.GridMode]}" />
         <ComboBox MinWidth="120" Margin="10,0,0,0" FontSize="12"
                   ItemsSource="{Binding SearchFields}"
                   SelectedItem="{Binding SelectedSearchField, Mode=TwoWay}"
@@ -284,6 +295,7 @@
         AutomationProperties.Name="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.Title]}"
         x:Name="dbList"
         Grid.Row="2"
+        IsVisible="{Binding !IsGridMode}"
         Background="Transparent"
         ItemsSource="{Binding DatabaseFilesView}"
         SelectionMode="Multiple"
@@ -310,6 +322,8 @@
           <MenuItem Command="{Binding ClearHashesSelectedCommand}"
                     Header="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.ClearHashes]}"
                     ToolTip.Tip="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.ClearHashesTip]}" />
+          <MenuItem Command="{Binding RecalculateSelectedMetadataCommand}"
+                    Header="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.RecalculateMetadata]}" />
           <Separator />
           <MenuItem Command="{Binding DeleteSelectedEntries}"
                     Header="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.RemoveEntries]}" />
@@ -318,8 +332,19 @@
       <ListBox.ItemTemplate>
         <DataTemplate x:DataType="vm:DatabaseEntryVM">
           <DockPanel LastChildFill="True">
-            <TextBlock DockPanel.Dock="Right" Width="110" Margin="8,0,0,0" VerticalAlignment="Center"
-                       Text="{Binding DeletionStatus}" />
+            <Border DockPanel.Dock="Left" Width="112" Height="64" Margin="0,0,10,0"
+                    BorderBrush="{actipro:ThemeResource Container3BorderBrush}" BorderThickness="1">
+              <Grid>
+                <Image Source="{Binding ArchiveThumbnail}" Stretch="Uniform" IsVisible="{Binding HasArchiveThumbnail}" />
+                <TextBlock Text="{Binding ThumbnailStatus}" FontSize="10" TextWrapping="Wrap"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           IsVisible="{Binding !HasArchiveThumbnail}" />
+              </Grid>
+            </Border>
+            <StackPanel DockPanel.Dock="Right" Width="145" Margin="8,0,0,0" VerticalAlignment="Center">
+              <TextBlock Text="{Binding DeletionStatus}" />
+              <TextBlock FontSize="10" Opacity="{DynamicResource VdfTextFaintOpacity}" Text="{Binding AnalysisStatus}" />
+            </StackPanel>
             <TextBlock DockPanel.Dock="Right" Width="132" Margin="8,0,0,0" VerticalAlignment="Center"
                        FontSize="12" FontFamily="Consolas, monospace" Text="{Binding OsHash}" />
             <!-- flags: chips, click = filter by that flag -->
@@ -390,6 +415,57 @@
       </ListBox.ItemTemplate>
     </ListBox>
 
+    <ListBox
+        x:Name="dbGrid"
+        Grid.Row="2"
+        IsVisible="{Binding IsGridMode}"
+        Background="Transparent"
+        ItemsSource="{Binding DatabaseFilesView}"
+        SelectionMode="Multiple"
+        SelectionChanged="OnSelectionChanged"
+        DoubleTapped="OnListDoubleTapped"
+        ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+      <ListBox.Styles>
+        <Style Selector="ListBoxItem">
+          <Setter Property="Padding" Value="0" />
+          <Setter Property="MinHeight" Value="0" />
+          <Setter Property="Width" Value="190" />
+          <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        </Style>
+      </ListBox.Styles>
+      <ListBox.ItemsPanel>
+        <ItemsPanelTemplate>
+          <WrapPanel />
+        </ItemsPanelTemplate>
+      </ListBox.ItemsPanel>
+      <ListBox.ItemTemplate>
+        <DataTemplate x:DataType="vm:DatabaseEntryVM">
+          <Border Margin="5" Padding="6" BorderThickness="1"
+                  BorderBrush="{actipro:ThemeResource Container3BorderBrush}">
+            <StackPanel Spacing="3">
+              <Grid Height="104">
+                <Image Source="{Binding ArchiveThumbnail}" Stretch="Uniform" IsVisible="{Binding HasArchiveThumbnail}" />
+                <TextBlock Text="{Binding ThumbnailStatus}" FontSize="10" TextWrapping="Wrap"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           IsVisible="{Binding !HasArchiveThumbnail}" />
+              </Grid>
+              <TextBlock FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Text="{Binding FileName}" />
+              <ctl:MiddleEllipsisTextBlock FontSize="10" Opacity="{DynamicResource VdfTextMutedOpacity}"
+                                          Text="{Binding FolderText}" />
+              <TextBlock FontSize="10" Text="{Binding DeletionStatus}" />
+              <TextBlock FontSize="10" Text="{Binding AnalysisStatus}" />
+              <TextBlock FontSize="10" Text="{Binding SizeText}" />
+              <TextBlock FontSize="10" Text="{Binding DurationText}" />
+              <TextBlock FontSize="10" Text="{Binding ResolutionText}" />
+              <TextBlock FontSize="10" Text="{Binding CodecText}" />
+              <TextBlock FontSize="9" FontFamily="Consolas, monospace" TextTrimming="CharacterEllipsis"
+                         Text="{Binding OsHash}" />
+            </StackPanel>
+          </Border>
+        </DataTemplate>
+      </ListBox.ItemTemplate>
+    </ListBox>
+
     <!-- ======== Action bar (appears with a selection) ======== -->
     <Border
         Grid.Row="3"
@@ -397,27 +473,45 @@
         Background="{actipro:ThemeResource Container2BackgroundBrush}"
         BorderBrush="{actipro:ThemeResource Container3BorderBrush}"
         BorderThickness="0,1,0,0"
-        IsVisible="{Binding !!SelectedCount}">
-      <DockPanel LastChildFill="False">
-        <TextBlock VerticalAlignment="Center" FontSize="13" FontWeight="SemiBold" Margin="0,0,12,0">
-          <Run Text="{Binding SelectedCount, Mode=OneWay}" />
-          <Run Text="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.SelectedSuffix]}" />
-        </TextBlock>
-        <StackPanel Orientation="Horizontal" Spacing="8">
-          <Button Classes="mini" Command="{Binding ToggleExcludeSelectedCommand}"
-                  Content="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.ToggleExclude]}" />
-          <Button Classes="mini" Command="{Binding ClearHashesSelectedCommand}"
-                  Content="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.ClearHashes]}"
-                  ToolTip.Tip="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.ClearHashesTip]}" />
-          <Button Classes="mini" Command="{Binding OpenSelectedInFolderCommand}"
-                  Content="{Binding Source={x:Static app:App.Lang}, Path=[MainWindow.ContextMenu.OpenInFolder]}" />
-          <Button Classes="mini" Background="{DynamicResource VdfDangerBrush}" Foreground="White"
-                  Command="{Binding DeleteSelectedEntries}"
-                  Content="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.RemoveEntries]}" />
-        </StackPanel>
-        <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="12" Opacity="{DynamicResource VdfTextFaintOpacity}"
-                   Text="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.RemoveNote]}" />
-      </DockPanel>
+        IsVisible="{Binding ShowActionBar}">
+      <StackPanel Spacing="6">
+        <DockPanel LastChildFill="False">
+          <TextBlock VerticalAlignment="Center" FontSize="13" FontWeight="SemiBold" Margin="0,0,12,0">
+            <Run Text="{Binding SelectedCount, Mode=OneWay}" />
+            <Run Text="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.SelectedSuffix]}" />
+          </TextBlock>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button Classes="mini" Command="{Binding GenerateSelectedMissingThumbnailsCommand}"
+                    IsVisible="{Binding !IsGeneratingLibraryThumbnails}"
+                    Content="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.GenerateThumbnails]}" />
+            <Button Classes="mini" Command="{Binding CancelThumbnailGenerationCommand}"
+                    IsVisible="{Binding IsGeneratingLibraryThumbnails}"
+                    Content="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.CancelThumbnailGeneration]}" />
+            <Button Classes="mini" Command="{Binding ToggleExcludeSelectedCommand}"
+                    Content="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.ToggleExclude]}" />
+            <Button Classes="mini" Command="{Binding ClearHashesSelectedCommand}"
+                    Content="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.ClearHashes]}"
+                    ToolTip.Tip="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.ClearHashesTip]}" />
+            <Button Classes="mini" Command="{Binding RecalculateSelectedMetadataCommand}"
+                    IsEnabled="{Binding !IsRecalculatingMetadata}"
+                    Content="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.RecalculateMetadata]}" />
+            <Button Classes="mini" Command="{Binding OpenSelectedInFolderCommand}"
+                    Content="{Binding Source={x:Static app:App.Lang}, Path=[MainWindow.ContextMenu.OpenInFolder]}" />
+            <Button Classes="mini" Background="{DynamicResource VdfDangerBrush}" Foreground="White"
+                    Command="{Binding DeleteSelectedEntries}"
+                    Content="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.RemoveEntries]}" />
+          </StackPanel>
+          <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="12" Opacity="{DynamicResource VdfTextFaintOpacity}"
+                     Text="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.RemoveNote]}" />
+        </DockPanel>
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" IsVisible="{Binding IsGeneratingLibraryThumbnails}">
+          <ProgressBar Height="8" VerticalAlignment="Center"
+                       Maximum="{Binding LibraryThumbnailProgressMaximum}"
+                       Value="{Binding LibraryThumbnailProgress}" />
+          <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="11"
+                     Text="{Binding LibraryThumbnailProgressText}" />
+        </Grid>
+      </StackPanel>
     </Border>
 
     <!-- ======== Statusline ======== -->
@@ -441,6 +535,15 @@
                   IsVisible="{Binding IsFiltered}"
                   Command="{Binding RemoveShownEntriesCommand}"
                   Content="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.RemoveShown]}" />
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+          <Button Classes="mini" Content="‹" Command="{Binding PreviousPageCommand}" IsEnabled="{Binding CanPreviousPage}"
+                  AutomationProperties.Name="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.PreviousPage]}"
+                  ToolTip.Tip="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.PreviousPage]}" />
+          <TextBlock VerticalAlignment="Center" FontSize="12" Text="{Binding PageText}" />
+          <Button Classes="mini" Content="›" Command="{Binding NextPageCommand}" IsEnabled="{Binding CanNextPage}"
+                  AutomationProperties.Name="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.NextPage]}"
+                  ToolTip.Tip="{Binding Source={x:Static app:App.Lang}, Path=[DatabaseViewer.NextPage]}" />
         </StackPanel>
         <TextBlock DockPanel.Dock="Right" FontSize="12" Opacity="{DynamicResource VdfTextFaintOpacity}" VerticalAlignment="Center"
                    Text="{Binding DatabaseLocationText}" />

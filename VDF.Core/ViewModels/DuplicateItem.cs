@@ -279,6 +279,12 @@ namespace VDF.Core.ViewModels {
 		public bool IsAiMatched => Flags.HasFlag(DuplicateFlags.AiMatched);
 
 		[JsonIgnore]
+		public bool IsOsHashCandidate => Flags.HasFlag(DuplicateFlags.OsHashCandidate);
+
+		[JsonIgnore]
+		public bool HasInsufficientAnalysisData => Flags.HasFlag(DuplicateFlags.AnalysisDataInsufficient);
+
+		[JsonIgnore]
 		public Action? ThumbnailsUpdated;
 		public void SetThumbnails(List<byte[]>? images, List<TimeSpan> timeSpans) {
 			if (images == null) return;

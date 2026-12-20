@@ -18,6 +18,9 @@ using System.Globalization;
 using System.Linq;
 using System.Reactive;
 using System.Text.Json;
+using System.Threading;
+using Avalonia.Threading;
+using Avalonia.Media.Imaging;
 using Avalonia.Input.Platform;
 using ReactiveUI;
 using VDF.Core;
@@ -35,7 +38,11 @@ namespace VDF.GUI.ViewModels {
 	/// <summary>One database entry row: path is editable via an explicit edit mode (✎/F2),
 	/// everything else is display-only; media columns come from the stored MediaInfo.</summary>
 	internal sealed class DatabaseEntryVM : ReactiveObject {
-		public DatabaseEntryVM(FileEntry entry) => Entry = entry;
+		readonly MediaThumbnailArchive thumbnailArchive;
+		public DatabaseEntryVM(FileEntry entry, MediaThumbnailArchive thumbnailArchive) {
+			Entry = entry;
+			this.thumbnailArchive = thumbnailArchive;
+		}
 		public FileEntry Entry { get; }
 
 		string? pathBeforeEdit;
@@ -80,8 +87,11 @@ namespace VDF.GUI.ViewModels {
 		bool Missing => missing ??= !File.Exists(Entry.Path);
 		public string EntryType => !Missing ? string.Empty :
 			App.Lang[Entry.HasComparisonData() ? "DatabaseViewer.Tombstone" : "DatabaseViewer.Ghost"];
-		public string DeletionStatus => !Missing ? string.Empty :
+		public string DeletionStatus => !Missing ? App.Lang["DatabaseViewer.Online"] :
 			App.Lang[Entry.DeletedBySoftware ? "DatabaseViewer.SoftwareDeleted" : "DatabaseViewer.Offline"];
+		public string AnalysisStatus => Entry.HasComparisonData() && Entry.mediaInfo != null
+			? string.Empty
+			: App.Lang["DatabaseViewer.AnalysisMissing"];
 		void RefreshStatus() {
 			missing = null;
 			this.RaisePropertyChanged(nameof(EntryType));
@@ -118,6 +128,28 @@ namespace VDF.GUI.ViewModels {
 				return ResultsBadgeRules.JoinParts(" · ", stream.CodecName, bitrate);
 			}
 		}
+		int ArchiveThumbnailCount => SettingsFile.Instance.LibraryThumbnailCount;
+		int ArchiveThumbnailWidth => SettingsFile.Instance.LibraryThumbnailWidth;
+		int ArchiveThumbnailQuality => SettingsFile.Instance.LibraryThumbnailQuality;
+		string ArchiveThumbnailKey => MediaThumbnailArchive.BuildKey(
+			Entry, ArchiveThumbnailCount, ArchiveThumbnailWidth, ArchiveThumbnailQuality);
+		public bool HasArchiveThumbnail => !IsImage && !Entry.HistoryOnly && thumbnailArchive.Contains(
+			Entry, ArchiveThumbnailCount, ArchiveThumbnailWidth, ArchiveThumbnailQuality);
+		public string ThumbnailStatus => HasArchiveThumbnail ? string.Empty : App.Lang["DatabaseViewer.ThumbnailMissing"];
+		public Bitmap? ArchiveThumbnail {
+			get {
+				if (!HasArchiveThumbnail)
+					return null;
+				string cacheKey = "archive:" + ArchiveThumbnailKey;
+				return LRUBitmapCache.GetOrCreate(cacheKey, () => {
+					if (!thumbnailArchive.TryGet(Entry, ArchiveThumbnailCount, ArchiveThumbnailWidth, ArchiveThumbnailQuality,
+						out byte[][] frames, out _) || frames.Length == 0)
+						return null;
+					using var stream = new MemoryStream(frames[0]);
+					return new Bitmap(stream);
+				});
+			}
+		}
 
 		public IReadOnlyList<DbFlagChip> FlagChips =>
 			DatabaseEditorRules.ChipFlags
@@ -132,11 +164,19 @@ namespace VDF.GUI.ViewModels {
 			this.RaisePropertyChanged(nameof(DurationText));
 			this.RaisePropertyChanged(nameof(ResolutionText));
 			this.RaisePropertyChanged(nameof(CodecText));
+			this.RaisePropertyChanged(nameof(AnalysisStatus));
+			this.RaisePropertyChanged(nameof(HasArchiveThumbnail));
+			this.RaisePropertyChanged(nameof(ArchiveThumbnail));
+			this.RaisePropertyChanged(nameof(ThumbnailStatus));
 		}
 	}
 
 	internal class DatabaseViewerVM : ReactiveObject {
-		readonly List<DatabaseEntryVM> allEntries;
+		readonly List<FileEntry> allEntries;
+		readonly MediaThumbnailArchive thumbnailArchive;
+		List<FileEntry> filteredEntries = new();
+		const int PageSize = 200;
+		int pageNumber = 1;
 		DatabaseWrapper DbWrapper;
 		readonly string TempDatabaseFile;
 		// Only forwarded to ScanEngine.ExportDataBaseToJson (which serializes through
@@ -149,7 +189,8 @@ namespace VDF.GUI.ViewModels {
 			TempDatabaseFile = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
 			ScanEngine.ExportDataBaseToJson(TempDatabaseFile, serializerOptions);
 			DbWrapper = JsonSerializer.Deserialize(File.ReadAllBytes(TempDatabaseFile), VDF.Core.Utils.CoreJsonContext.Default.DatabaseWrapper)!;
-			allEntries = DbWrapper.Entries.Select(e => new DatabaseEntryVM(e)).ToList();
+			thumbnailArchive = MediaThumbnailArchive.Open(CoreUtils.ResolveDatabaseFolder(SettingsFile.Instance.CustomDatabaseFolder));
+			allEntries = DbWrapper.Entries.ToList();
 			RecomputeCounts();
 			ApplyFilter();
 		}
@@ -163,12 +204,16 @@ namespace VDF.GUI.ViewModels {
 		// ---------- filter state (chips are single-select via command, like the log view) ----------
 		DbTypeFilter typeFilter = DbTypeFilter.All;
 		bool errorsOnly;
+		bool missingThumbnailsOnly;
 		EntryFlags? flagFilter;
 
-		public bool IsTypeAll => typeFilter == DbTypeFilter.All && !errorsOnly && flagFilter == null;
+		public bool IsTypeAll => typeFilter == DbTypeFilter.All && !errorsOnly && !missingThumbnailsOnly && flagFilter == null;
 		public bool IsTypeVideos => typeFilter == DbTypeFilter.Videos;
 		public bool IsTypeImages => typeFilter == DbTypeFilter.Images;
 		public bool IsErrorsOnly => errorsOnly;
+		public bool IsMissingThumbnailsOnly => missingThumbnailsOnly;
+		public string MissingThumbnailsChipText => string.Format(CultureInfo.CurrentCulture,
+			"{0} · {1:N0}", App.Lang["DatabaseViewer.FilterMissingThumbnails"], missingThumbnailCount);
 		public bool HasFlagFilter => flagFilter != null;
 		public string FlagFilterLabel => flagFilter is { } f ? App.Lang[$"DatabaseViewer.Flag.{f}"] : string.Empty;
 
@@ -176,13 +221,23 @@ namespace VDF.GUI.ViewModels {
 			switch (which) {
 				case "Videos": typeFilter = DbTypeFilter.Videos; break;
 				case "Images": typeFilter = DbTypeFilter.Images; break;
-				default: typeFilter = DbTypeFilter.All; errorsOnly = false; flagFilter = null; break;
+				default:
+					typeFilter = DbTypeFilter.All;
+					errorsOnly = false;
+					missingThumbnailsOnly = false;
+					flagFilter = null;
+					break;
 			}
 			FilterChanged();
 		});
 
 		public ReactiveCommand<Unit, Unit> ToggleErrorsOnlyCommand => ReactiveCommand.Create(() => {
 			errorsOnly = !errorsOnly;
+			FilterChanged();
+		});
+
+		public ReactiveCommand<Unit, Unit> ToggleMissingThumbnailsOnlyCommand => ReactiveCommand.Create(() => {
+			missingThumbnailsOnly = !missingThumbnailsOnly;
 			FilterChanged();
 		});
 
@@ -202,6 +257,7 @@ namespace VDF.GUI.ViewModels {
 			this.RaisePropertyChanged(nameof(IsTypeVideos));
 			this.RaisePropertyChanged(nameof(IsTypeImages));
 			this.RaisePropertyChanged(nameof(IsErrorsOnly));
+			this.RaisePropertyChanged(nameof(IsMissingThumbnailsOnly));
 			this.RaisePropertyChanged(nameof(HasFlagFilter));
 			this.RaisePropertyChanged(nameof(FlagFilterLabel));
 			ApplyFilter();
@@ -231,6 +287,7 @@ namespace VDF.GUI.ViewModels {
 		// ---------- counts ----------
 		Dictionary<EntryFlags, int> flagCounts = new();
 		int errorCount;
+		int missingThumbnailCount;
 		public string ErrorsChipText => string.Format(CultureInfo.CurrentCulture,
 			"{0} · {1:N0}", App.Lang["DatabaseViewer.FilterErrors"], errorCount);
 		public string FlagMenuCount(EntryFlags flag) =>
@@ -245,8 +302,10 @@ namespace VDF.GUI.ViewModels {
 		public string CountReparse => FlagMenuCount(EntryFlags.ReparsePoint);
 
 		void RecomputeCounts() {
-			(flagCounts, errorCount) = DatabaseEditorRules.CountFlags(allEntries.Select(e => e.Entry));
+			(flagCounts, errorCount) = DatabaseEditorRules.CountFlags(allEntries);
+			missingThumbnailCount = DatabaseEditorRules.CountMissingThumbnails(allEntries, thumbnailArchive);
 			this.RaisePropertyChanged(nameof(ErrorsChipText));
+			this.RaisePropertyChanged(nameof(MissingThumbnailsChipText));
 			this.RaisePropertyChanged(nameof(CountExcluded));
 			this.RaisePropertyChanged(nameof(CountThumbError));
 			this.RaisePropertyChanged(nameof(CountMetadataError));
@@ -274,8 +333,25 @@ namespace VDF.GUI.ViewModels {
 
 		// ---------- status ----------
 		public string EntryCountText => string.Format(CultureInfo.CurrentCulture, "{0:N0}", allEntries.Count);
-		public string ShownCountText => string.Format(CultureInfo.CurrentCulture, "{0:N0}", DatabaseFilesView.Count);
-		public bool IsFiltered => DatabaseFilesView.Count != allEntries.Count;
+		public string ShownCountText => string.Format(CultureInfo.CurrentCulture, "{0:N0}", filteredEntries.Count);
+		public bool IsFiltered => filteredEntries.Count != allEntries.Count;
+		int PageCount => Math.Max(1, (int)Math.Ceiling(filteredEntries.Count / (double)PageSize));
+		public string PageText => $"{pageNumber:N0} / {PageCount:N0}";
+		public bool CanPreviousPage => pageNumber > 1;
+		public bool CanNextPage => pageNumber < PageCount;
+		public ReactiveCommand<Unit, Unit> PreviousPageCommand => ReactiveCommand.Create(() => SetPage(pageNumber - 1));
+		public ReactiveCommand<Unit, Unit> NextPageCommand => ReactiveCommand.Create(() => SetPage(pageNumber + 1));
+		bool _IsGridMode;
+		public bool IsGridMode {
+			get => _IsGridMode;
+			set => this.RaiseAndSetIfChanged(ref _IsGridMode, value);
+		}
+		void SetPage(int page) {
+			int next = Math.Clamp(page, 1, PageCount);
+			if (next == pageNumber) return;
+			pageNumber = next;
+			BuildCurrentPage();
+		}
 		public string DatabaseLocationText {
 			get {
 				try {
@@ -292,8 +368,107 @@ namespace VDF.GUI.ViewModels {
 		int _SelectedCount;
 		public int SelectedCount {
 			get => _SelectedCount;
-			set => this.RaiseAndSetIfChanged(ref _SelectedCount, value);
+			set {
+				if (_SelectedCount != value) {
+					this.RaiseAndSetIfChanged(ref _SelectedCount, value);
+					this.RaisePropertyChanged(nameof(ShowActionBar));
+				}
+			}
 		}
+		public bool ShowActionBar => SelectedCount > 0 || IsGeneratingLibraryThumbnails;
+		CancellationTokenSource? thumbnailGenerationCancellation;
+		bool _IsGeneratingLibraryThumbnails;
+		bool _IsRecalculatingMetadata;
+		public bool IsRecalculatingMetadata {
+			get => _IsRecalculatingMetadata;
+			private set => this.RaiseAndSetIfChanged(ref _IsRecalculatingMetadata, value);
+		}
+		int _LibraryThumbnailProgress;
+		int _LibraryThumbnailProgressMaximum;
+		public int LibraryThumbnailProgress {
+			get => _LibraryThumbnailProgress;
+			private set => this.RaiseAndSetIfChanged(ref _LibraryThumbnailProgress, value);
+		}
+		public int LibraryThumbnailProgressMaximum {
+			get => _LibraryThumbnailProgressMaximum;
+			private set => this.RaiseAndSetIfChanged(ref _LibraryThumbnailProgressMaximum, value);
+		}
+		public string LibraryThumbnailProgressText => $"{LibraryThumbnailProgress:N0} / {LibraryThumbnailProgressMaximum:N0}";
+		public bool IsGeneratingLibraryThumbnails {
+			get => _IsGeneratingLibraryThumbnails;
+			private set {
+				if (_IsGeneratingLibraryThumbnails != value) {
+					this.RaiseAndSetIfChanged(ref _IsGeneratingLibraryThumbnails, value);
+					this.RaisePropertyChanged(nameof(ShowActionBar));
+				}
+			}
+		}
+
+		public ReactiveCommand<Unit, Unit> GenerateSelectedMissingThumbnailsCommand => ReactiveCommand.CreateFromTask(async () => {
+			var selected = Selected();
+			if (selected.Count == 0 || IsGeneratingLibraryThumbnails) return;
+			var cancellation = new CancellationTokenSource();
+			thumbnailGenerationCancellation = cancellation;
+			LibraryThumbnailProgress = 0;
+			LibraryThumbnailProgressMaximum = 0;
+			IsGeneratingLibraryThumbnails = true;
+			try {
+				var main = ApplicationHelpers.MainWindowDataContext;
+				main.SyncCoreSettings();
+				int generated = await main.Scanner.GenerateMissingLibraryThumbnailsAsync(
+					selected.Select(item => item.Entry), cancellation.Token, (processed, total) =>
+						Dispatcher.UIThread.Post(() => {
+							if (!ReferenceEquals(thumbnailGenerationCancellation, cancellation)) return;
+							LibraryThumbnailProgress = Math.Max(LibraryThumbnailProgress, processed);
+							LibraryThumbnailProgressMaximum = total;
+							this.RaisePropertyChanged(nameof(LibraryThumbnailProgressText));
+						}));
+				foreach (var item in selected)
+					item.RefreshDisplay();
+				RecomputeCounts();
+				ApplyFilter();
+				await MessageBoxService.Show(string.Format(App.Lang["DatabaseViewer.ThumbnailsGenerated"], generated));
+			}
+			catch (OperationCanceledException) {
+				await MessageBoxService.Show(App.Lang["DatabaseViewer.ThumbnailsCancelled"]);
+			}
+			catch (Exception ex) {
+				Logger.Instance.Error($"Failed to generate selected archive thumbnails: {ex}");
+				await MessageBoxService.Show(ex.Message);
+			}
+			finally {
+				thumbnailGenerationCancellation = null;
+				cancellation.Dispose();
+				IsGeneratingLibraryThumbnails = false;
+			}
+		});
+
+		public ReactiveCommand<Unit, Unit> CancelThumbnailGenerationCommand => ReactiveCommand.Create(
+			() => thumbnailGenerationCancellation?.Cancel());
+
+		public ReactiveCommand<Unit, Unit> RecalculateSelectedMetadataCommand => ReactiveCommand.CreateFromTask(async () => {
+			var selected = Selected().Where(item => DatabaseEditorRules.IsMetadataMissing(item.Entry)).ToList();
+			if (selected.Count == 0 || IsRecalculatingMetadata) return;
+			IsRecalculatingMetadata = true;
+			try {
+				var main = ApplicationHelpers.MainWindowDataContext;
+				main.SyncCoreSettings();
+				var (recalculated, failed) = await main.Scanner.RecalculateMissingMetadataAsync(
+					selected.Select(item => item.Entry));
+				foreach (var item in selected)
+					item.RefreshDisplay();
+				RecomputeCounts();
+				ApplyFilter();
+				await MessageBoxService.Show(string.Format(App.Lang["DatabaseViewer.MetadataRecalculated"], recalculated, failed));
+			}
+			catch (Exception ex) {
+				Logger.Instance.Error($"Failed to recalculate selected media metadata: {ex}");
+				await MessageBoxService.Show(ex.Message);
+			}
+			finally {
+				IsRecalculatingMetadata = false;
+			}
+		});
 
 		string _SearchText = string.Empty;
 		DbSearchField _SearchField = DbSearchField.All;
@@ -323,17 +498,30 @@ namespace VDF.GUI.ViewModels {
 			var filter = new DbFilterState {
 				Type = typeFilter,
 				ErrorsOnly = errorsOnly,
+				MissingThumbnailsOnly = missingThumbnailsOnly,
 				Flag = flagFilter,
 				Search = SearchText ?? string.Empty,
 				SearchField = _SearchField,
 			};
-			var view = allEntries.Where(e => DatabaseEditorRules.Matches(e.Entry, filter)).ToList();
+			filteredEntries = allEntries.Where(e => DatabaseEditorRules.Matches(e, filter, thumbnailArchive)).ToList();
 			var comparison = DatabaseEditorRules.BuildComparison(sortMode, sortFlagFirst);
-			view.Sort((a, b) => comparison(a.Entry, b.Entry));
-			DatabaseFilesView = view;
+			filteredEntries.Sort(comparison);
+			pageNumber = 1;
+			BuildCurrentPage();
 			this.RaisePropertyChanged(nameof(EntryCountText));
 			this.RaisePropertyChanged(nameof(ShownCountText));
 			this.RaisePropertyChanged(nameof(IsFiltered));
+		}
+
+		void BuildCurrentPage() {
+			DatabaseFilesView = filteredEntries
+				.Skip((pageNumber - 1) * PageSize)
+				.Take(PageSize)
+				.Select(entry => new DatabaseEntryVM(entry, thumbnailArchive))
+				.ToList();
+			this.RaisePropertyChanged(nameof(PageText));
+			this.RaisePropertyChanged(nameof(CanPreviousPage));
+			this.RaisePropertyChanged(nameof(CanNextPage));
 		}
 
 		// Wired by the view: returns the list box's current selection.
@@ -345,9 +533,9 @@ namespace VDF.GUI.ViewModels {
 			// Path edits can change a key while the editor is open. Never silently
 			// discard one of two rows when rebuilding the path-keyed database.
 			var entries = new HashSet<FileEntry>();
-			foreach (var row in allEntries) {
-				if (!entries.Add(row.Entry)) {
-					_ = MessageBoxService.Show(string.Format(App.Lang["DatabaseViewer.DuplicatePath"], row.Path));
+			foreach (var entry in allEntries) {
+				if (!entries.Add(entry)) {
+					_ = MessageBoxService.Show(string.Format(App.Lang["DatabaseViewer.DuplicatePath"], entry.Path));
 					return false;
 				}
 			}
@@ -368,7 +556,7 @@ namespace VDF.GUI.ViewModels {
 			var selected = Selected();
 			if (selected.Count == 0) return;
 			foreach (var item in selected)
-				allEntries.Remove(item);
+				allEntries.Remove(item.Entry);
 			RecomputeCounts();
 			ApplyFilter();
 		});
@@ -376,7 +564,7 @@ namespace VDF.GUI.ViewModels {
 		/// <summary>Removes every entry the current filter shows (confirmed) — turns any
 		/// flag/error filter into a bulk cleanup.</summary>
 		public ReactiveCommand<Unit, Unit> RemoveShownEntriesCommand => ReactiveCommand.CreateFromTask(async () => {
-			var shown = DatabaseFilesView.ToList();
+			var shown = filteredEntries.ToList();
 			if (shown.Count == 0) return;
 			var confirm = await MessageBoxService.Show(
 				string.Format(CultureInfo.CurrentCulture, App.Lang["DatabaseViewer.RemoveShownConfirm"], shown.Count),

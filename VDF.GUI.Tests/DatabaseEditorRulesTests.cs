@@ -67,6 +67,36 @@ namespace VDF.GUI.Tests {
 		}
 
 		[Fact]
+		public void MissingThumbnailFilterMatchesOnlyVideosWithoutAnArchiveThumbnail() {
+			string folder = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+			Directory.CreateDirectory(folder);
+			try {
+				var archive = MediaThumbnailArchive.Open(folder);
+				var video = Entry(@"D:\video.mp4");
+				var image = Entry(@"D:\photo.jpg", EntryFlags.IsImage);
+
+				Assert.True(DatabaseEditorRules.Matches(video,
+					new DbFilterState { MissingThumbnailsOnly = true }, archive));
+				Assert.False(DatabaseEditorRules.Matches(image,
+					new DbFilterState { MissingThumbnailsOnly = true }, archive));
+			}
+			finally {
+				Directory.Delete(folder, recursive: true);
+			}
+		}
+
+		[Fact]
+		public void MetadataIsMissingWhenMediaInfoIsAbsentOrProbeFailed() {
+			var missing = Entry(@"D:\missing-metadata.mp4");
+			var available = Entry(@"D:\metadata.mp4", duration: TimeSpan.FromSeconds(1));
+			var failed = Entry(@"D:\failed-metadata.mp4", EntryFlags.MetadataError);
+
+			Assert.True(DatabaseEditorRules.IsMetadataMissing(missing));
+			Assert.False(DatabaseEditorRules.IsMetadataMissing(available));
+			Assert.True(DatabaseEditorRules.IsMetadataMissing(failed));
+		}
+
+		[Fact]
 		public void Search_StatusMatchesDisplayedAndInternalStatusValues() {
 			var offline = Entry(@"D:\missing-video.mp4");
 			var tombstone = Entry(@"D:\missing-tombstone.mp4");
@@ -117,6 +147,24 @@ namespace VDF.GUI.Tests {
 			Assert.Equal(@"D:\high.mp4", entries[0].Path);
 			Assert.Equal(@"D:\unknown.mp4", entries[2].Path);
 			Assert.Equal(9000m, DatabaseEditorRules.GetBitRate(entries[0]));
+		}
+
+		[Fact]
+		public void Sort_FileNameDirectoryAndModifiedUseArchiveMetadata() {
+			var zed = Entry(@"D:\z-folder\z.mp4");
+			var alpha = Entry(@"D:\a-folder\z.mp4");
+			var beta = Entry(@"D:\a-folder\a.mp4");
+			zed.DateModified = new DateTime(2024, 1, 1);
+			alpha.DateModified = new DateTime(2025, 1, 1);
+			beta.DateModified = new DateTime(2023, 1, 1);
+			var entries = new List<FileEntry> { zed, alpha, beta };
+
+			entries.Sort(DatabaseEditorRules.BuildComparison(DbSortMode.FileName, null));
+			Assert.Equal(new[] { beta.Path, alpha.Path, zed.Path }, entries.Select(e => e.Path));
+			entries.Sort(DatabaseEditorRules.BuildComparison(DbSortMode.Directory, null));
+			Assert.Equal(new[] { beta.Path, alpha.Path, zed.Path }, entries.Select(e => e.Path));
+			entries.Sort(DatabaseEditorRules.BuildComparison(DbSortMode.Modified, null));
+			Assert.Equal(new[] { alpha.Path, zed.Path, beta.Path }, entries.Select(e => e.Path));
 		}
 
 		[Fact]
