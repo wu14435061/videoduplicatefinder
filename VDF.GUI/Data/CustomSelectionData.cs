@@ -47,6 +47,11 @@ namespace VDF.GUI.Data {
 			get => _DateTimeSelection;
 			set => this.RaiseAndSetIfChanged(ref _DateTimeSelection, value);
 		}
+		int _SizeSelection = 0;
+		public int SizeSelection {
+			get => _SizeSelection;
+			set => this.RaiseAndSetIfChanged(ref _SizeSelection, value);
+		}
 		int _MinimumFileSize = 0;
 		public int MinimumFileSize {
 			get => _MinimumFileSize;

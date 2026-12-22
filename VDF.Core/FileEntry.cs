@@ -35,15 +35,21 @@ namespace VDF.Core {
 			Folder = fileInfo.Directory?.FullName ?? string.Empty;
 			var extension = fileInfo.Extension;
 			IsImage = FileUtils.ImageExtensions.Any(x => extension.EndsWith(x, StringComparison.OrdinalIgnoreCase));
-			DateCreated = fileInfo.CreationTimeUtc;
-			DateModified = fileInfo.LastWriteTimeUtc;
-			FileSize = fileInfo.Length;
-			// Attributes are already populated on enumerated FileInfos, so stamping the
-			// reparse flag here is free and spares the scan a per-file syscall later.
-			FileAttributes attributes = fileInfo.Attributes;
-			if (attributes != (FileAttributes)(-1)) {
-				Flags.Set(EntryFlags.ReparsePoint, (attributes & FileAttributes.ReparsePoint) != 0);
-				Flags.Set(EntryFlags.ReparsePointChecked);
+			// FileEntry is also used as a path-only database lookup key. An offline
+			// path has no current FileInfo metadata, and FileInfo.Length throws when
+			// the file is absent. Keep the path/extension in that case; callers that
+			// need the archived metadata resolve the actual database entry by path.
+			if (fileInfo.Exists) {
+				DateCreated = fileInfo.CreationTimeUtc;
+				DateModified = fileInfo.LastWriteTimeUtc;
+				FileSize = fileInfo.Length;
+				// Attributes are already populated on enumerated FileInfos, so stamping the
+				// reparse flag here is free and spares the scan a per-file syscall later.
+				FileAttributes attributes = fileInfo.Attributes;
+				if (attributes != (FileAttributes)(-1)) {
+					Flags.Set(EntryFlags.ReparsePoint, (attributes & FileAttributes.ReparsePoint) != 0);
+					Flags.Set(EntryFlags.ReparsePointChecked);
+				}
 			}
 		}
 

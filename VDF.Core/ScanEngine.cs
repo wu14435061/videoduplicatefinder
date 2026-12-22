@@ -3125,6 +3125,16 @@ namespace VDF.Core {
 					int maxDim = Settings.ThumbnailMaxWidth > 0 ? Settings.ThumbnailMaxWidth : 100;
 
 					if (!needsThumbnails) {
+						// An offline file can still have sampled frames in the persistent
+						// archive. Load those before falling back to the placeholder.
+						if (!entry.IsImage && TryLoadArchivedSampleFrames(entry,
+							out List<byte[]> archivedFrames, out List<TimeSpan> archivedTimestamps)) {
+							entry.ThumbnailWidth = maxDim;
+							entry.SetThumbnails(archivedFrames, archivedTimestamps);
+							Interlocked.Increment(ref loaded);
+							return ValueTask.CompletedTask;
+						}
+
 						// Missing on disk (a deleted or offline entry included via IncludeMissingFiles):
 						// nothing can be extracted. Items without any thumbnails get the shared
 						// placeholder; items that already have some (width-upgrade retries) keep them.
@@ -3224,6 +3234,16 @@ namespace VDF.Core {
 					int maxDim = Settings.ThumbnailMaxWidth > 0 ? Settings.ThumbnailMaxWidth : 100;
 
 					if (!needsThumbnails) {
+						// An offline file can still have sampled frames in the persistent
+						// archive. Load those before falling back to the placeholder.
+						if (!entry.IsImage && TryLoadArchivedSampleFrames(entry,
+							out List<byte[]> archivedFrames, out List<TimeSpan> archivedTimestamps)) {
+							entry.ThumbnailWidth = maxDim;
+							entry.SetThumbnails(archivedFrames, archivedTimestamps);
+							Interlocked.Increment(ref loaded);
+							return ValueTask.CompletedTask;
+						}
+
 						// Missing on disk (a deleted or offline entry included via IncludeMissingFiles):
 						// nothing can be extracted. Items without any thumbnails get the shared
 						// placeholder; items that already have some (width-upgrade retries) keep them.

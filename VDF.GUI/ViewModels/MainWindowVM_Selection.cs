@@ -492,6 +492,18 @@ namespace VDF.GUI.ViewModels {
 					_ => members,
 				};
 
+				if (data.SizeSelection == 1) {
+					// Select the smallest file only when it is available. If the smallest
+					// member is offline, leave the whole group untouched rather than risking
+					// selection of a file that cannot be verified or removed safely.
+					var smallest = cluster.OrderBy(item => item.ItemInfo.SizeLong).First();
+					if (smallest.IsOffline)
+						continue;
+					plan.Keepers.AddRange(cluster.Where(item => !ReferenceEquals(item, smallest)));
+					plan.ToCheck.Add(smallest);
+					continue;
+				}
+
 				switch (data.DateTimeSelection) {
 				case 1: // check the newest copies, keep the oldest
 					cluster = cluster.OrderBy(s => s.ShownDate).ToList();

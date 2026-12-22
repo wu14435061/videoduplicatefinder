@@ -213,6 +213,48 @@ namespace VDF.GUI.Tests {
 			Assert.Equal(new[] { oldMatched }, plan.ToCheck);
 		}
 
+		[Fact]
+		public void SizeRule_SelectsSmallestAvailableFile() {
+			var g = Guid.NewGuid();
+			var smallPath = Path.GetTempFileName();
+			var largePath = Path.GetTempFileName();
+			try {
+				var small = Item(g, smallPath, size: 10);
+				var large = Item(g, largePath, size: 20);
+
+				var plan = MainWindowVM.ComputeCustomSelection(new[] { large, small },
+					Data(d => d.SizeSelection = 1));
+
+				Assert.Equal(new[] { large }, plan.Keepers);
+				Assert.Equal(new[] { small }, plan.ToCheck);
+			}
+			finally {
+				File.Delete(smallPath);
+				File.Delete(largePath);
+			}
+		}
+
+		[Fact]
+		public void SizeRule_SkipsGroupWhenSmallestFileIsOffline() {
+			var g = Guid.NewGuid();
+			var onlinePath = Path.GetTempFileName();
+			var offlinePath = Path.Combine(Path.GetTempPath(), $"vdf-missing-{Guid.NewGuid():N}.mp4");
+			try {
+				var online = Item(g, onlinePath, size: 20);
+				var offlineSmall = Item(g, offlinePath, size: 10);
+
+				var plan = MainWindowVM.ComputeCustomSelection(new[] { online, offlineSmall },
+					Data(d => d.SizeSelection = 1));
+
+				Assert.Empty(plan.Keepers);
+				Assert.Empty(plan.ToCheck);
+			}
+			finally {
+				File.Delete(onlinePath);
+				File.Delete(offlinePath);
+			}
+		}
+
 		// ---- identity modes ----
 
 		[Fact]

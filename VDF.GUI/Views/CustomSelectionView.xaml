@@ -102,7 +102,7 @@
                         <Grid
                             ColumnDefinitions="Auto,*"
                             ColumnSpacing="12"
-                            RowDefinitions="Auto,Auto,Auto"
+                            RowDefinitions="Auto,Auto,Auto,Auto"
                             RowSpacing="8">
                             <TextBlock Classes="fieldlabel" Text="{Binding Source={x:Static app:App.Lang}, Path=[CustomSelection.FileType]}" />
                             <ComboBox
@@ -145,6 +145,20 @@
                                 <ComboBoxItem Content="{Binding Source={x:Static app:App.Lang}, Path=[CustomSelection.DateTime.Ignore]}" />
                                 <ComboBoxItem Content="{Binding Source={x:Static app:App.Lang}, Path=[CustomSelection.DateTime.Newest]}" />
                                 <ComboBoxItem Content="{Binding Source={x:Static app:App.Lang}, Path=[CustomSelection.DateTime.Oldest]}" />
+                            </ComboBox>
+                            <TextBlock
+                                Grid.Row="3"
+                                Classes="fieldlabel"
+                                Text="{Binding Source={x:Static app:App.Lang}, Path=[CustomSelection.Size]}" />
+                            <ComboBox
+                                AutomationProperties.Name="{Binding Source={x:Static app:App.Lang}, Path=[CustomSelection.Size]}"
+                                Grid.Row="3"
+                                Grid.Column="1"
+                                MinWidth="220"
+                                HorizontalAlignment="Left"
+                                SelectedIndex="{Binding Data.SizeSelection}">
+                                <ComboBoxItem Content="{Binding Source={x:Static app:App.Lang}, Path=[CustomSelection.Size.Ignore]}" />
+                                <ComboBoxItem Content="{Binding Source={x:Static app:App.Lang}, Path=[CustomSelection.Size.SmallerNonOffline]}" />
                             </ComboBox>
                         </Grid>
                     </StackPanel>
